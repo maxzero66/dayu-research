@@ -99,22 +99,43 @@ _CN_YEAR_DIGIT = {"零": "0", "〇": "0", "○": "0", "一": "1", "二": "2", "�
                   "五": "5", "六": "6", "七": "7", "八": "8", "九": "9"}
 _CN_YEAR_RE = re.compile(r"二[零〇○0]二([零〇○一二三四五六七八九0-9])")
 _SCOPE_EXCLUSION_RE = re.compile(
-    r"(?:(?<=\()|[,，;；、\s])(?:不含|不包括|非(?!国际财务报告|经常性|流动|控制性|金融|现金)|不是|不得混入|并非|不涉及|排除)[^()]*?(?=\))"
+    r"(?:(?<=\()|[,，;；、\s])(?:不含|不包含|不包括|非(?!国际财务报告|经常性|流动|控制性|金融|现金)|不是|不得混入|并非|不涉及|排除)[^(),，;；。]*?(?=\)|[,，;；。]|$)"
 )
 _SCOPE_DOC_PAREN_RE = re.compile(
-    r"\(\s*(?:fy\s*)?202[0-9]\s*(?:年度报告|年年报|年报|年度?财务报表)[^()]{0,24}\)",
+    r"\(\s*(?:摘自|来源于?|来源为|出自|引自|见)?\s*[《「]?(?:fy\s*)?202[0-9]\s*(?:年度报告|年年报|年报|年度?(?:合并|集团)?财务报表)[》」]?[^()]{0,36}\)",
     re.IGNORECASE,
 )
 _SCOPE_DOC_PREFIX_RE = re.compile(
-    r"(?:fy\s*)?202[0-9]\s*(?:年度报告|年年报|年报|年度?财务报表)"
-    r"(?:\s*附注\s*\d+|\s*第?\s*\d+\s*页|\s*p\.?\s*\d+)*"
-    r"(?:\s*中的|\s*中|\s*内|\s*下方|\s*[:：、，,]+)",
+    r"(?:(?:来源为|来源于?|摘自|出自|引自)\s*)?[《「]?(?:fy\s*)?202[0-9]\s*(?:年度报告|年年报|年报|年度?(?:合并|集团)?财务报表)[》」]?"
+    r"(?:\s*(?:(?:合并|集团)?财务报表)?附注(?:\s*\d+)?(?:\([^()]*\))*|\s*第?\s*\d+\s*页|\s*p\.?\s*\d+)*"
+    r"(?:\s*中的|\s*中|\s*内|\s*下方|\s*[:：、，,。；;]+)",
     re.IGNORECASE,
 )
 _UNIT_DISCLAIMER_RE = re.compile(
     r"(?:另有指明者?除外|除另有指明外?|除特别注明外|除另有说明外|"
     r"unless\s+otherwise\s+(?:stated|specified|noted)|"
     r"except\s+(?:as\s+otherwise\s+)?(?:stated|specified|noted|per\s+share(?:\s+data)?))",
+    re.IGNORECASE,
+)
+_UNIT_DISCLAIMER_PAREN_RE = re.compile(
+    r"(?:" + _UNIT_DISCLAIMER_RE.pattern + r")(?:\s*\(([^()]*)\))?",
+    re.IGNORECASE,
+)
+_UNIT_EXCEPTION_HINT_RE = re.compile(
+    r"(?:每股|per\s*share|%|百分比|利润率|margin|ratio)",
+    re.IGNORECASE,
+)
+_UNIT_EXCEPTION_FORBIDDEN_RE = re.compile(
+    r"(?:billion|million|thousand|十亿|亿|百万|万|千|\d)",
+    re.IGNORECASE,
+)
+_UNIT_MULTIPLIER_RE = re.compile(
+    r"(?:(?<![a-z0-9.])\d+(?:\.\d+)?\s*(?:billions?|millions?|thousands?|十亿元?|亿元?|百万元?|万元?|千元?)|"
+    r"(?:人民币|rmb|cny|usd|hkd|eur|us\$|hk\$)\s*\d+(?:\.\d+)?)",
+    re.IGNORECASE,
+)
+_UNIT_CLAUSE_BENIGN_PAREN_RE = re.compile(
+    r"^(?:总额行?|合计行?|占比行?|增速行?|分部行?|yoy|同比|环比|分部占比|占单柱|百分比)$",
     re.IGNORECASE,
 )
 
@@ -178,6 +199,26 @@ def _strip_currency_tokens(text: str) -> str:
     return remaining
 
 
+def _strip_unit_disclaimer(s: str, main_curr: str | None) -> str:
+    """Strip verbatim report disclaimers and optional per-share/percentage exception parentheticals."""
+    def _repl(match: re.Match[str]) -> str:
+        inner = match.group(1)
+        if inner is None:
+            return " "
+        inner_curr = _extract_currency(inner)
+        curr_ok = (inner_curr is None) or (main_curr is not None and inner_curr == main_curr)
+        if (
+            curr_ok
+            and _UNIT_EXCEPTION_HINT_RE.search(inner)
+            and not _UNIT_EXCEPTION_FORBIDDEN_RE.search(inner)
+        ):
+            return " "
+        # Keep the unverified parenthetical intact so conflicting units are still rejected
+        return f" ({inner})"
+
+    return _UNIT_DISCLAIMER_PAREN_RE.sub(_repl, s)
+
+
 def _parse_unit_atom(raw: str) -> tuple[str | None, str | None, bool]:
     """Parse one unit expression into (currency, scale_or_type, is_valid).
 
@@ -192,13 +233,16 @@ def _parse_unit_atom(raw: str) -> tuple[str | None, str | None, bool]:
     if s in ("%", "百分比", "percent", "percentage"):
         return None, "percent", True
 
-    curr = _extract_currency(s)
+    # Strip disclaimer + exception parenthetical before currency extraction only if its currency matches
+    head_before_disc = _UNIT_DISCLAIMER_PAREN_RE.split(s, maxsplit=1)[0]
+    head_curr = _extract_currency(head_before_disc)
+    s_clean = _strip_unit_disclaimer(s, head_curr)
+
+    curr = _extract_currency(s_clean)
     if curr == "AMBIGUOUS":
         return None, None, False
 
-    rest = _strip_currency_tokens(s)
-    # Remove verbatim report disclaimers (e.g. "另有指明者除外") and benign wrappers
-    rest = _UNIT_DISCLAIMER_RE.sub(" ", rest)
+    rest = _strip_currency_tokens(s_clean)
     rest = re.sub(r"(?:^|\b)(?:单位|in|per\s+share|每股)(?:\b|[:：\s])", " ", rest)
     rest = re.sub(r"[:：()（）\[\],，;；]", " ", rest)
     rest = re.sub(r"\s+", " ", rest).strip()
@@ -539,6 +583,138 @@ def _check_scope(table_key: dict[str, Any], actual_scope: Any) -> tuple[bool, st
     return True, None
 
 
+def _split_top_level_clauses(text: str) -> list[str]:
+    """Split a unit string on top-level separators without breaking parenthetical groups."""
+    clauses: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    for ch in text:
+        if ch in "(（":
+            depth += 1
+            buf.append(ch)
+        elif ch in ")）":
+            depth = max(0, depth - 1)
+            buf.append(ch)
+        elif depth == 0 and ch in "/／╱;；,，\n":
+            part = "".join(buf).strip()
+            if part:
+                clauses.append(part)
+            buf = []
+        else:
+            buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        clauses.append(tail)
+    return clauses
+
+
+def _parse_multi_unit_clause(clause: str) -> tuple[str | None, str | None, bool]:
+    """Parse one clause of a multi-unit prose description into a single verified unit atom."""
+    s = _to_simplified(_norm_basic(clause)).lower()
+    if not s:
+        return None, None, False
+
+    # Fast path: bare atom
+    c0, sc0, ok0 = _parse_unit_atom(s)
+    if ok0:
+        return c0, sc0, True
+
+    # Strip leading row-label prefix separated by top-level ':' or '为'
+    rhs = s
+    depth = 0
+    last_sep_idx = -1
+    for idx, ch in enumerate(rhs):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif depth == 0 and ch in (":", "为"):
+            last_sep_idx = idx
+    if last_sep_idx >= 0:
+        rhs = rhs[last_sep_idx + 1 :].strip()
+
+    # Inspect parenthetical annotations: either benign metadata or an exact-synonym unit atom
+    paren_atoms: list[tuple[str | None, str | None]] = []
+    invalid_paren = False
+
+    def _check_paren(match: re.Match[str]) -> str:
+        nonlocal invalid_paren
+        inner = match.group(1).strip()
+        if not inner or _UNIT_CLAUSE_BENIGN_PAREN_RE.fullmatch(inner):
+            return " "
+        inner_clean = re.sub(r"\byoy\b|同比|环比", " ", inner).strip()
+        if not inner_clean:
+            return " "
+        ic, isc, iok = _parse_unit_atom(inner_clean)
+        if iok:
+            paren_atoms.append((ic, isc))
+            return " "
+        invalid_paren = True
+        return match.group(0)
+
+    outer = re.sub(r"\(([^()]*)\)", _check_paren, rhs).strip()
+    if invalid_paren:
+        return None, None, False
+
+    # Strip benign percentage/rate modifiers in prose clauses (never touching numbers/scales/currencies)
+    outer_clean = re.sub(r"(?:\byoy\b|同比|环比|占单柱|单柱)", " ", outer)
+    outer_clean = re.sub(r"\s+", " ", outer_clean).strip()
+    if outer_clean in ("百分比 %", "% 百分比"):
+        outer_clean = "%"
+
+    oc, osc, ook = _parse_unit_atom(outer_clean)
+    if not ook:
+        return None, None, False
+    for ic, isc in paren_atoms:
+        if (ic, isc) != (oc, osc):
+            return None, None, False
+    return oc, osc, True
+
+
+def _check_multi_unit(expected_unit: str, actual_unit: str) -> bool:
+    exp_parts = [p.strip() for p in re.split(r"[/／╱]", expected_unit) if p.strip()]
+    exp_atoms: set[tuple[str | None, str | None]] = set()
+    exp_currencies: set[str] = set()
+    for ep in exp_parts:
+        ec, es, ev = _parse_unit_atom(ep)
+        if not ev:
+            return False
+        exp_atoms.add((ec, es))
+        if ec:
+            exp_currencies.add(ec)
+
+    act_norm = _to_simplified(_norm_basic(actual_unit)).lower()
+    if _UNIT_MULTIPLIER_RE.search(act_norm):
+        return False
+
+    # Reject any unexpected currency anywhere in the string
+    rem = act_norm
+    for code, pat in _CURRENCY_REGEXES:
+        if pat.search(rem):
+            if code not in exp_currencies:
+                return False
+            rem = pat.sub(" ", rem)
+
+    # Reject ppts when ppts is not one of the expected units
+    if (None, "ppts") not in exp_atoms and re.search(r"(?:ppts?\.?|百分点)", act_norm, re.IGNORECASE):
+        return False
+
+    clauses = _split_top_level_clauses(act_norm)
+    if not clauses:
+        return False
+
+    found_atoms: set[tuple[str | None, str | None]] = set()
+    for cl in clauses:
+        ac, asc, aok = _parse_multi_unit_clause(cl)
+        if not aok:
+            return False
+        if (ac, asc) not in exp_atoms:
+            return False
+        found_atoms.add((ac, asc))
+
+    return found_atoms == exp_atoms
+
+
 def _check_table_unit(table_key: dict[str, Any], actual_unit: Any) -> bool:
     if not isinstance(actual_unit, str) or not actual_unit.strip():
         return False
@@ -549,25 +725,7 @@ def _check_table_unit(table_key: dict[str, Any], actual_unit: Any) -> bool:
         return True
 
     if "/" in expected_unit:
-        exp_parts = [p.strip() for p in re.split(r"[/／╱]", expected_unit) if p.strip()]
-        act_parts = [p.strip() for p in re.split(r"[/／╱;；]", actual_unit) if p.strip()]
-        if len(exp_parts) != len(act_parts):
-            return False
-        for ep, ap in zip(exp_parts, act_parts):
-            ap_clean = _norm_basic(ap)
-            if ":" in ap_clean:
-                ap_clean = ap_clean.rsplit(":", 1)[-1].strip()
-            ec, es, ev = _parse_unit_atom(ep)
-            ac, as_, av = _parse_unit_atom(ap_clean)
-            if not ev or not av:
-                return False
-            if ec and ac != ec:
-                return False
-            if not ec and ac:
-                return False
-            if es != as_:
-                return False
-        return True
+        return _check_multi_unit(expected_unit, actual_unit)
 
     ok, _ = check_value_match(expected_unit, actual_unit, "unit")
     if ok:
@@ -593,6 +751,16 @@ def _check_table_unit(table_key: dict[str, Any], actual_unit: Any) -> bool:
         return True
 
     return False
+
+
+def _collapse_consecutive_segments(canon: str) -> str:
+    """Collapse consecutive identical path segments produced by vertically merged header cells."""
+    parts = canon.split("/")
+    out: list[str] = []
+    for p in parts:
+        if not out or out[-1] != p:
+            out.append(p)
+    return "/".join(out)
 
 
 def _expected_by_kind_for_table(exp_rows: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
@@ -673,14 +841,14 @@ def score_table_task(task_key: dict[str, Any], submission: dict[str, Any] | None
     sub_cols_raw = sub_table.get("columns")
     if not isinstance(sub_cols_raw, list):
         sub_cols_raw = []
-    sub_col_canon = [canonicalize_label(str(c)) for c in sub_cols_raw]
+    sub_col_canon = [_collapse_consecutive_segments(canonicalize_label(str(c))) for c in sub_cols_raw]
     col_counts = Counter(sub_col_canon)
     sub_col_index: dict[str, int] = {}
     for idx, cname in enumerate(sub_col_canon):
         if col_counts[cname] == 1:
             sub_col_index[cname] = idx
 
-    exp_col_canon = [canonicalize_label(c) for c in exp_cols]
+    exp_col_canon = [_collapse_consecutive_segments(canonicalize_label(c)) for c in exp_cols]
     exp_col_set = set(exp_col_canon)
     extra_columns = [str(sub_cols_raw[i]) for i, cname in enumerate(sub_col_canon) if cname not in exp_col_set]
 
