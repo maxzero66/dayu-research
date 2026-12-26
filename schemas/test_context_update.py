@@ -4,6 +4,7 @@ import hashlib
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 import uuid
 
 import publication as pub
@@ -137,6 +138,103 @@ class ContextCorrection(unittest.TestCase):
         path.write_bytes(Path(plan['replacements'][self.raw]['path']).read_bytes())
         result = pub.save(self.root, self.company, tx, partial, plan['replacements'], plan['raw_review'])
         self.assertEqual(result['transaction_id'], tx)
+
+    def test_context_restoration_before_partial_and_after_save(self):
+        for phase in ('before', 'partial', 'saved'):
+            with self.subTest(phase=phase):
+                self.setUp()
+                plan = self.plan()
+                tx = self.begin(plan)
+                args = self.root, self.company, tx
+                replacements = plan['replacements']
+                request = dict(authorization_ref='explicit fictional restoration')
+                if phase == 'saved':
+                    pub.save(*args, self.files, replacements, plan['raw_review'])
+                if phase == 'partial':
+                    (self.root / self.raw).write_bytes(Path(replacements[self.raw]['path']).read_bytes())
+                    request['planned_files'] = {**self.files, **{k: v['sha256'] for k, v in replacements.items()}}
+                actual = pub.snapshot(self.root, self.company)
+                originals = {self.raw: self.packet, self.notes: self.note}
+                restore = {k: self.write(self.base / ('old-' + str(i)), originals[k])
+                           for i, k in enumerate(replacements) if actual[k] != self.files[k]}
+                if phase == 'partial':
+                    with self.assertRaisesRegex(ValueError, '未知版本'):
+                        pub.save(*args, actual, restore, context_restore=dict(request, planned_files=actual))
+                saved = pub.save(*args, actual, restore, context_restore=request)
+                self.assertEqual(saved['files'], self.files)
+                self.assertEqual(saved['status'], 'pending')
+                with self.assertRaisesRegex(ValueError, '待核查'):
+                    pub.verify(self.root, self.company)
+                with self.assertRaises(ValueError):
+                    pub.save(*args, self.files, replacements, plan['raw_review'])
+                with self.assertRaises(ValueError):
+                    pub.publish(*args, self.files, {})
+                with self.assertRaises(ValueError):
+                    pub.publish(*args, self.files, self.checks, raw_review=plan['raw_review'])
+                result = pub.publish(*args, self.files, self.checks)
+                self.assertEqual(result['transaction_id'], tx)
+                self.assertEqual(result['context_restore']['authorization_ref'], request['authorization_ref'])
+                self.assertNotIn('context_update', result)
+                for key in ('raw_admission', 'normalize_admission', 'files'):
+                    self.assertEqual(result[key], self.old[key])
+                self.assertEqual(result, pub.verify(self.root, self.company))
+                self.assertEqual(result, pub.publish(*args, self.files, self.checks))
+                self.assertEqual(pub.changes_since(self.root, self.company, self.old)[0]['changes'], {})
+
+    def test_restoration_blocks_unknown_versions_and_missing_authorization(self):
+        plan = self.plan()
+        args = self.root, self.company, self.begin(plan)
+        for request in ({}, {'authorization_ref': ' '}):
+            with self.assertRaisesRegex(ValueError, '恢复授权'):
+                pub.save(*args, self.files, {}, context_restore=request)
+        saved = pub.save(*args, self.files, plan['replacements'], plan['raw_review'])
+        request = dict(authorization_ref='restore', planned_files=saved['files'])
+        with self.assertRaisesRegex(ValueError, '完整写前集合'):
+            pub.save(*args, saved['files'], plan['replacements'], context_restore=request)
+        path = self.root / self.raw
+        path.write_bytes(path.read_bytes() + b' ')
+        unknown = pub.snapshot(self.root, self.company)
+        restore = {self.raw: self.write(self.base / 'old-raw', self.packet),
+                   self.notes: self.write(self.base / 'old-notes', self.note)}
+        with self.assertRaisesRegex(ValueError, '未知版本'):
+            pub.save(*args, unknown, restore, context_restore=request)
+        self.assertEqual(unknown, pub.snapshot(self.root, self.company))
+
+    def test_interrupted_restore_cannot_resume_with_the_withdrawn_plan(self):
+        plan = self.plan()
+        args = self.root, self.company, self.begin(plan)
+        saved = pub.save(*args, self.files, plan['replacements'], plan['raw_review'])
+        restore = {self.raw: self.write(self.base / 'old-raw', self.packet),
+                   self.notes: self.write(self.base / 'old-notes', self.note)}
+        request = dict(authorization_ref='restore')
+        with patch.object(pub, 'write_bytes', side_effect=OSError), self.assertRaises(OSError):
+            pub.save(*args, saved['files'], restore, context_restore=request)
+        with self.assertRaises(ValueError):
+            pub.publish(*args, saved['files'], self.checks, raw_review=plan['raw_review'])
+        with self.assertRaises(ValueError):
+            pub.save(*args, saved['files'], plan['replacements'], plan['raw_review'])
+        with self.assertRaisesRegex(ValueError, '恢复授权'):
+            pub.save(*args, saved['files'], restore, context_restore=dict(authorization_ref='other'))
+        pub.save(*args, saved['files'], restore, context_restore=request)
+        self.assertEqual(pub.publish(*args, self.files, self.checks)['files'], self.files)
+
+    def test_restore_publish_rechecks_authorization_and_baseline(self):
+        args = self.root, self.company, self.begin(self.plan())
+        pub.save(*args, self.files, {}, context_restore=dict(authorization_ref='restore'))
+        pending = pub.load_record(self.control, self.company)
+        for key in ('authorization_ref', 'base_transaction_id', 'cancelled_plan_sha256'):
+            damaged = copy.deepcopy(pending)
+            damaged['context_restore'][key] = ''
+            pub.write_json(self.control, damaged)
+            with self.assertRaisesRegex(ValueError, '恢复授权'):
+                pub.publish(*args, self.files, self.checks)
+        journal = self.root / self.old['change_log']['path']
+        journal.write_bytes(journal.read_bytes() + b' ')
+        pub.write_json(self.control, pending)
+        with self.assertRaisesRegex(ValueError, '变更记录'):
+            pub.publish(*args, self.files, self.checks)
+        with self.assertRaisesRegex(ValueError, '待核查'):
+            pub.verify(self.root, self.company)
 
     def test_reported_packet_does_not_turn_derived_rows_into_disclosures(self):
         self.setUp(derived=True)
@@ -329,6 +427,24 @@ class PeriodSync(unittest.TestCase):
             lambda t, p, e: e['raw_dependencies'][0].update(status='pending'),
         ):
             self.reject(self.plan(mutation))
+
+    def test_sync_can_validate_an_unchanged_supporting_record(self):
+        support = self.packet['records'][-1]
+        def with_dependency(**changes):
+            dependency = dict(record_id=support['id'], status='confirmed',
+                              record_sha256=pub.raw_admission.raw_digest(self.packet, support))
+            dependency.update(changes)
+            return self.plan(lambda _t, _p, e: e['raw_dependencies'].append(dependency))
+        self.reject(with_dependency(status='pending'))
+        self.reject(with_dependency(record_sha256='0' * 64))
+        plan = with_dependency()
+        self.assertNotIn(support['id'], [e['id'] for e in plan['raw_review']['records']])
+        args = self.root, self.company, self.begin(plan)
+        rr, nr = plan['raw_review'], plan['normalize_review']
+        saved = pub.save(*args, self.files, plan['replacements'], rr, nr)
+        result = pub.publish(*args, saved['files'], self.checks, nr, rr)
+        self.assertEqual(result, pub.verify(self.root, self.company))
+        self.assertEqual(result['context_update']['count'], 1)
 
     def test_sync_requires_both_reviews_and_files(self):
         for key in ('normalize_review', 'raw_review'):

@@ -38,8 +38,10 @@
         },
         "unit": "USD",
         "scale": null,
-        "currency": null,
-        "unknowns": []
+        "currency": "USD",
+        "unknowns": [
+          "原表标明美元，未注明金额数量级"
+        ]
       }
     },
     {
@@ -60,7 +62,9 @@
         "unit": "%",
         "scale": null,
         "currency": null,
-        "unknowns": []
+        "unknowns": [
+          "增长率按原披露百分数保存，金额数量级和币种不适用"
+        ]
       }
     },
     {
@@ -80,8 +84,10 @@
         },
         "unit": "USD",
         "scale": null,
-        "currency": null,
-        "unknowns": [],
+        "currency": "USD",
+        "unknowns": [
+          "原表标明美元，未注明金额数量级"
+        ],
         "source_notes": [
           "虚构旧口径：包含业务 A 和业务 B"
         ]
@@ -105,7 +111,9 @@
         "unit": null,
         "scale": null,
         "currency": null,
-        "unknowns": []
+        "unknowns": [
+          "原表标注不适用，无需计量单位、数量级和币种"
+        ]
       }
     },
     {
@@ -129,7 +137,9 @@
         "unit": null,
         "scale": null,
         "currency": null,
-        "unknowns": []
+        "unknowns": [
+          "原文仅给出门槛下界，单位、数量级和币种未知"
+        ]
       }
     },
     {
@@ -149,7 +159,9 @@
         "unit": null,
         "scale": null,
         "currency": null,
-        "unknowns": []
+        "unknowns": [
+          "文字说明不涉及单位、数量级或币种"
+        ]
       }
     }
   ]

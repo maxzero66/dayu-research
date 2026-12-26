@@ -252,6 +252,38 @@ class AdmissionSaveTests(unittest.TestCase):
         self.assertEqual(pub.verify(self.root, 'EXAMPLE')['status'], 'published')
         self.assert_rejected_without_business_write('指定 pending 事务')
 
+    def test_publish_binds_each_saved_review_until_another_controlled_save(self):
+        self.candidate(self.norm_name, self.package)
+        saved = self.save()
+        args = (self.root, 'EXAMPLE', self.txn['transaction_id'], saved['files'],
+                dict(forward='f', reverse='r', data_only='d'))
+        changed_raw, changed_norm = copy.deepcopy((self.raw_review, self.norm_review))
+        for review in (changed_raw, changed_norm):
+            review['records'][0]['approval_ref'] = 'second fictional approval'
+        for raw, norm in [(changed_raw, self.norm_review), (self.raw_review, changed_norm),
+                          (changed_raw, changed_norm)]:
+            with self.assertRaisesRegex(ValueError, '受控保存版本'):
+                pub.publish(*args, norm, raw)
+            with self.assertRaisesRegex(ValueError, '待核查'):
+                pub.verify(self.root, 'EXAMPLE')
+        # Explicitly requalify the exact files and both new manifests in the same transaction.
+        self.save(expected_files=saved['files'], replacements={}, raw_review=changed_raw,
+                  normalize_review=changed_norm)
+        with self.assertRaisesRegex(ValueError, '受控保存版本'):
+            pub.publish(*args, self.norm_review, self.raw_review)
+        result = pub.publish(*args, changed_norm, changed_raw)
+        self.assertEqual(result, pub.verify(self.root, 'EXAMPLE'))
+        self.assertEqual(result, pub.publish(*args, changed_norm, changed_raw))
+
+    def test_raw_only_publication_compares_the_saved_manifest(self):
+        saved = self.save()
+        args = (self.root, 'EXAMPLE', self.txn['transaction_id'], saved['files'],
+                dict(forward='f', reverse='r', data_only='d'))
+        with self.assertRaisesRegex(ValueError, '受控保存版本'):
+            pub.publish(*args, raw_review=dict(self.raw_review, review_ref='changed'))
+        self.assertEqual(pub.publish(*args, raw_review=self.raw_review)['raw_admission'],
+                         saved['raw_admission'])
+
     def test_incorrect_notes_coverage_prevents_all_writes(self):
         self.candidate(self.norm_name, self.package)
         notes = notes_for(self.raw)

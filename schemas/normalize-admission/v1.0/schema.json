@@ -25,6 +25,7 @@
         "category": {"enum": ["adjust_complete", "retain_complete", "adjust_gap", "retain_gap", "unformed", "pending_choice"]},
         "record_sha256": {"$ref": "#/$defs/maybe_digest"},
         "approval_ref": {"anyOf": [{"$ref": "#/$defs/text"}, {"type": "null"}]},
+        "target_period_timezone": {"$ref": "#/$defs/text"},
         "raw_dependencies": {"type": "array", "items": {"$ref": "#/$defs/dependency"}}
       }
     },

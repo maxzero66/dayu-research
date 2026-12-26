@@ -8,14 +8,14 @@
 
 ## 写入和发布
 
-下文默认使用完整资格清单。仅当显式选用[原披露上下文更正](#原披露上下文更正)且满足全部条件时，以下述基线凭证和本批清单共同核对完整集合。保存、读回、发布和变更留痕步骤相同。
+下文默认使用完整资格清单。显式选用[原披露上下文更正](#原披露上下文更正)且满足全部条件时，以下述基线凭证和本批清单共同核对完整集合。获准[撤销待核查局部更正](#撤销待核查局部更正)时，仅恢复原发布集合及其资格凭证。保存、读回、发布和变更留痕步骤相同。
 
 保存与发布各自的一次集合检查内，Raw、读取附注和 Normalize 共用内容指纹绑定的 Raw 结构校验会话；内容变更重新校验，集合身份、资格、批准及依赖检查仍逐次执行。缓存不跨保存／发布调用保留，不承接财务审核或批准结论。独立资格检查入口默认仍完整校验，显式传入的 `raw_validation_session` 仅供同次操作复用。
 
 1. 核对本次保存批准及冻结操作授权；保留本批写前文件和原发布记录到既有底稿。保存 Raw 时，按 [Raw 入库资格清单](raw-admission/v1.0/README.md) 核定完整集合的分类、保存范围、批准入口、来源角色、实际内容及限制附注，运行只读预验；保存 Normalize 时，按 [入库资格清单](normalize-admission/v1.0/README.md) 核定完整待保存集合的审核分类、批准入口、实际内容及 Raw 依赖，运行保存前只读预验。用 `snapshot` 取得公司目录下全部 JSON、`data/normalize/<公司>.json`、`data/reading_notes/<公司>.json` 的相对路径和字节 SHA-256。包括已有研究包，不能只列本次改动文件。
 2. 在首次业务文件写入前调用 `begin`。参数 `expected_files` 是上述写前集合，`authorization_ref` 是实际适用指令入口。工具在公司发布记录的共同锁内核对当前已发布版本及写前集合，再持久化 `status=pending` 和唯一 `transaction_id`。另一写者遇 pending 必须停止，不能超时夺取或并行开新事务。锁文件不删除。未成功落盘 pending 时禁止开始业务写入。
 3. 调用下文 `save` 串行保存，传实际事务 ID、当前完整版本、明确候选及完整资格清单；禁止以复制文件或任务自写脚本替代该入口。资格和冻结检查全部通过后才写入业务文件，保存保持 pending。核查期间暂停写业务文件，按适用协议完成正反向核查及仅 data 读取验收。核查者必须明确拿到本事务 ID 和输入范围，此时读待核查文件是验收，不得作为已发布研究输入交付。记录实际核查输入的完整路径/哈希集合，未变文件复用已核依据，禁止在核查后另取一套最新哈希冒充核查输入。
-4. 全部适用核查通过后调用 `publish`，传入 `transaction_id`、`audited_files`（核查输入集合）、`checks`，其中 `forward`、`reverse`、`data_only` 分别是通过证据入口。每次发布须传入完整 `raw_review` 清单对象，即使本次仅改附注、仅有 Raw 或 Raw 已全部撤出；工具按清单中独立核定的完整来源角色区分原披露与仅补充证据，逐记录双向核对计划与实际集合，拒绝待判断、暂缓、排除、缺批准、缺限制附注、漏存或版本不符。实际集合包含 Normalize 文件时，还须传入完整 `normalize_review` 清单对象；工具强制重读实际 Raw/Normalize 并核对入库资格，缺清单、未决判断、未确认依赖、分类或版本不符均禁止发布。有读取附注时复用其完整校验器，按已核原披露来源检查覆盖、实际字节哈希及引用，禁止过期或悬空附注通过发布。工具核对事务及当前完整文件集合与核查输入完全相同后原子发布 `status=published`。证据真实性及适用性由执行者负责，命令不审核财务事实。发布失败仍按待核查处理，不宣称入库完成。
+4. 全部适用核查通过后调用 `publish`，传入 `transaction_id`、`audited_files`（核查输入集合）、`checks`，其中 `forward`、`reverse`、`data_only` 分别是通过证据入口。常规发布须传入完整 `raw_review` 清单对象，即使本次仅改附注、仅有 Raw 或 Raw 已全部撤出；工具按清单中独立核定的完整来源角色区分原披露与仅补充证据，逐记录双向核对计划与实际集合，拒绝待判断、暂缓、排除、缺批准、缺限制附注、漏存或版本不符。实际集合包含 Normalize 文件时，还须传入完整 `normalize_review` 清单对象；工具强制重读实际 Raw/Normalize 并核对入库资格，缺清单、未决判断、未确认依赖、分类或版本不符均禁止发布。有读取附注时复用其完整校验器，按已核原披露来源检查覆盖、实际字节哈希及引用，禁止过期或悬空附注通过发布。工具核对事务及当前完整文件集合与核查输入完全相同后原子发布 `status=published`。证据真实性及适用性由执行者负责，命令不审核财务事实。发布失败仍按待核查处理，不宣称入库完成。
 
 资格检查读取每个业务文件时，先核对该次读取的字节 SHA-256 与 `audited_files` 相等，再严格解析同一份字节。检查完成后重新核对完整文件集合，禁止用检查前后相同的快照替代实际处理输入的字节绑定。
 
@@ -25,17 +25,18 @@
 
 ## 受控业务保存
 
-`publication.py save` 是 Raw、Normalize 和读取附注的共同保存入口。Python 接口为 `save(data_root, company, transaction_id, expected_files, replacements, raw_review, normalize_review=None, removals=(), freeze_authorizations=None)`。CLI `--input` 提供除 data_root/company 外各参数的 JSON 对象（不包括 CLI 已提供的 data_root/company）；可选参数按需省略。
+`publication.py save` 是 Raw、Normalize 和读取附注的共同保存入口。Python 接口为 `save(data_root, company, transaction_id, expected_files, replacements, raw_review=None, normalize_review=None, removals=(), freeze_authorizations=None, context_restore=None)`。CLI `--input` 提供除 data_root/company 外各参数的 JSON 对象（不包括 CLI 已提供的 data_root/company）；可选参数按需省略。
 
 | 参数 | 内容 |
 | --- | --- |
 | `transaction_id` | 本公司当前 pending 事务 ID，必须与已成功 begin 的回执一致 |
 | `expected_files` | 调用前核定的完整当前相对路径→字节 SHA-256，包含未变文件；变化后重读并核影响，禁止盲刷新 |
 | `replacements` | 目标相对路径→`{"path":"/ABS/本轮候选.json","sha256":"候选字节的64位小写SHA-256"}`；仅列明确新增/替换的完整包。候选路径使用绝对路径；相对路径按进程当前目录解析 |
-| `raw_review` | 当前完整 Raw 资格清单对象；不是清单路径或由数值是否存在猜出的分类 |
-| `normalize_review` | 拟保存集合含 Normalize 文件时必填完整清单对象，包括未变判断；无该文件时不传 |
+| `raw_review` | 常规保存必填当前完整 Raw 资格清单对象；不是清单路径或由数值是否存在猜出的分类 |
+| `normalize_review` | 常规保存的集合含 Normalize 文件时必填完整清单对象，包括未变判断。无该文件时不传 |
 | `removals` | 明确要删除的当前业务文件相对路径列表，默认空；不能与 replacements 重复。未列文件保持原样，不按清单缺项自动删除 |
 | `freeze_authorizations` | 按实际变更文件相对路径绑定 `{"authorized_ids":["实际ID"],"instruction_ref":"明确冻结变更指令入口"}`；读取附注中跨集合重名的 ID 必须在 `authorized_ids` 中按 `{"collection":"notes","id":"实际ID"}` 或 `{"collection":"source_availability","id":"实际ID"}` 分别授权。无相关操作时省略。不得用一般入库批准冒充冻结授权 |
+| `context_restore` | 仅用于[撤销待核查局部更正](#撤销待核查局部更正)，此时省略两份资格清单，禁止删除及冻结授权 |
 
 目标路径仅允许本公司的 `COMPANY/**/*.json`、`normalize/COMPANY.json` 和 `reading_notes/COMPANY.json`，禁止跨公司、越界及符号链接。清单、批准与冻结指令的真实性仍由执行者核定。
 
@@ -44,6 +45,8 @@
 工具在同一公司锁内重读事务和完整当前集合，对候选一次读取并核指定哈希；以未变文件与明确变更组成完整拟保存集合。结构、资格、实际 Raw 依赖、读取附注覆盖及冻结检查全部通过，并确认当前版本未变后，才保存先前核验的同一份候选字节。不会重序列化候选而破坏附注源文件哈希。
 
 三类禁止内容的机械映射为 Raw `pending`、Normalize `unformed`/`pending_choice`；即使有整批批准或 `adjust=false` 仍拒绝。未确认 Raw 依赖、漏清单、缺批准、错版本及未获授权的冻结变更同样拒绝。资格失败不会写入任何业务文件；不自动过滤错误，执行者须明确留审范围并重新提交合格集合。留审条目可留在资格清单里，但不得混入实际拟保存包；无关的已核 Raw 和获批判断不因此被排除。
+
+常规 `save` 在写业务文件前将本次 Raw 及适用 Normalize 回执的 `review_sha256` 固定在待核查事务。首次 `publish` 复核实际文件后逐份比对清单摘要。清单换版须核定变动和批准范围，沿原事务重新 `save` 并核查。业务字节未变时可传空 `replacements`。旧待核查事务未记录摘要时，沿原保存回执核对清单版本，证据不足时先重验。
 
 成功返回 `status=pending`、同一事务 ID、实际完整 `files`、写入/删除路径及资格回执；它不是入库完成或发布成功。仍须做正反向核查及仅 data 验收，再调用 `publish` 复核实际集合。`save` 与 `publish` 使用同一资格校验，禁止分别维护不同准入规则。
 
@@ -57,6 +60,14 @@
 2. 在常规 `begin` 输入中加 `context_update` 对象。传原 `base_transaction_id`、本批 `replacements`、仅含实际变更记录及对应来源的 `raw_review` 和 `dependency_review`。每条须为 `uncontested`、`save` 且 `approval_ref` 等于本事务 `authorization_ref`。依赖复核按候选的 `path`、`sha256` 格式指定持久 JSON，其中 `status` 为 `unaffected`，`basis` 写明依据，`base_transaction_id` 绑定基线，`raw_review_sha256` 为 `admission_common.digest(raw_review)`。进入 pending 前校验并固定整套输出、资格及复核版本。
 3. `save` 传同批替换和清单，禁止删除或冻结授权。部分写入后只接受逐文件与写前或预验输出相同的版本。三路核查后 `publish` 传相同清单。两步都省略 `normalize_review`，复验未变 Normalize 凭证及全部来源、附注覆盖和实际集合。发布记录保留 `context_update`，Raw 凭证的 `review_sha256` 绑定该对象，包含基线凭证、本批清单摘要、依赖复核身份、实际更正数和文件集合摘要。整库计数包含沿用范围。
 
+### 撤销待核查局部更正
+
+仅适用于已有 `context_update` 的 `pending` 事务。确认原写者已停，核对本次明确恢复授权、原发布记录、写前字节及更正计划。在原任务底稿保留撤销依据和实际差异。
+
+1. 沿原事务调用 `save`，传当前完整 `expected_files`，仅把实际偏离写前版本的路径及其写前原件列入 `replacements`，尚未改写时传空对象。传 `context_restore={"authorization_ref":"明确恢复指令入口"}`，省略两份资格清单。部分写入时在 `context_restore.planned_files` 提供原计划输出的完整文件哈希表，由写前集合和预验替换哈希组成。工具核对预验摘要，当前每个文件只能是原版或该计划版本。未知版本、缺件或增项均停止。
+2. 工具核对原事务、写前完整字节、基线资格凭证及已有变更记录，锁内固定恢复授权后才写入。中断后只可沿同一恢复授权核清并续办，禁止再提交已撤销的计划。恢复成功仍处于待核查。
+3. 对实际恢复集合完成正反向和仅正式数据验收。沿原事务传 `audited_files` 和 `checks` 调用 `publish`，仍省略两份资格清单。工具重验写前集合和原凭证，按实际差分记录本次无业务变化，在 `context_restore` 保留恢复授权、基线事务和撤销计划摘要。核对 `verify` 结果后恢复正式使用。
+
 ### 原披露标签、计量与读取限制更正
 
 在已验证的发布基线上，明确获批的原披露标签、期间、维度、来源说明、单位、币种及数量级更正，或新增逐记录事实限制，可独立选用此路径。不得改变原值、身份、来源、冻结状态、Normalize、有效选值或股份事件。核对受影响的记录和引用，保留原披露及未变范围的批准历史。存在直接引用本次修改记录的 Normalize 判断时停用此路径。
@@ -69,7 +80,7 @@
 
 仅限原披露的日期更正。保留文字和其他字段。允许直接关联且已核定为保留、事实齐备、无调整金额和方向的 Normalize 判断随目标同步改期。支持从时点更正为同一期末的累计期间，或将误标为同一自然年内累计期间的“上年度末”余额更正为该年 12 月 31 日时点。后者须先按原报表核实公司采用自然年度及实际比较日，不得套用到非自然财年。目标原日期和标签须与判断一致，用户批准须覆盖对应判断。所有变更目标的直接关联判断须同时更正。禁止改研究结论、来源、审核引用或其他字段。冻结或有其他受影响依赖时停用此路径。执行者须核实实际起止日、累计口径、调整依据及未以 ID 表达的依赖。
 
-1. 按常规上下文更正步骤核对基线、批准及范围。在 `context_update` 增加本批 `normalize_review`，`replacements` 包含完整 Normalize 候选。该清单须逐条覆盖被同步的判断，分类为 `retain_complete`，批准入口与本批一致，按新原披露版本列明已确认依赖。依赖复核 `status` 为 `period_sync`，增加 `normalize_review_sha256` 绑定清单。读取附注仍仅能同步覆盖哈希。
+1. 按常规上下文更正步骤核对基线、批准及范围。在 `context_update` 增加本批 `normalize_review`，`replacements` 包含完整 Normalize 候选。该清单须逐条覆盖被同步的判断，分类为 `retain_complete`，批准入口与本批一致，按新原披露版本列明已确认依赖。依赖按完整候选集合核对，含同包或跨包的未变记录。原披露更正清单仍只列实际更正项。依赖复核 `status` 为 `period_sync`，增加 `normalize_review_sha256` 绑定清单。读取附注仍仅能同步覆盖哈希。
 2. `save` 和 `publish` 均传同版本的两份资格清单。校验完整集合及变更子集的分类、内容、直接依赖和日期，未变范围沿用原发布凭证并逐项比对。发布记录增加同步数量及判断清单摘要，两份资格凭证的审核摘要均绑定对应的完整更正计划。三路验收须包括实际读回的同步判断和新目标期间。
 
 ### 已发布集合的批量披露更正
