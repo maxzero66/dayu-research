@@ -21,6 +21,9 @@ from .auth import SESSION_SECONDS
 
 
 AUDIO_TYPES = {'.m4a': 'audio/mp4', '.mp3': 'audio/mpeg'}
+# Only the activity site's fixed asset paths accept the builder's other formats.
+EVENT_AUDIO_TYPES = {**AUDIO_TYPES, '.ogg': 'audio/ogg', '.flac': 'audio/flac',
+                     '.wav': 'audio/wav', '.webm': 'audio/webm'}
 
 
 def recording_response(handle, media_type, byte_range):
@@ -205,13 +208,14 @@ def create_app(settings, auth, client, port=8765):
                 pass
             else:
                 return HTMLResponse(content, headers={'Content-Security-Policy': report_policy(source)})
-        elif re.fullmatch(r'assets/[\w.-]+/audio\.(?:m4a|mp3)', name):
+        elif (re.fullmatch(r'assets/[\w.-]+/audio\.[a-z0-9]+', name)
+              and (media_type := EVENT_AUDIO_TYPES.get(Path(name).suffix))):
             try:
                 handle = library_files.open(path)
             except (ValueError, OSError):
                 pass
             else:
-                return recording_response(handle, AUDIO_TYPES[Path(name).suffix], request.headers.get('range', ''))
+                return recording_response(handle, media_type, request.headers.get('range', ''))
         return JSONResponse({'error': '未找到该活动页面或录音'}, status_code=404)
 
     @application.get('/api/plan')

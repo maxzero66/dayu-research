@@ -16,20 +16,25 @@ SOURCES = {'public': '公开活动', 'meetings': '股东大会'}
 INVALID = (ValueError, OSError, TypeError, KeyError, ValidationError)
 
 
-def _rows(root):
+def _rows(root, selected=None):
+    def read(source):
+        ids = None if selected is None else [
+            row['event_id'] for row in selected if source == 'all' or row['source'] == source]
+        return library.catalog(event_ids=ids, root=root, source=source)['events']
+
     # If both files are absent, a fresh installation has no such catalog yet.
     present = [key for key, module in events.CATALOGS.items()
                if any((root / name).exists() for name in (module.CATALOG, module.VIEW))]
     if len(present) == 2:
         try:
-            return library.catalog(root=root, source='all')['events'], []
+            return read('all'), []
         except INVALID:
             pass
     # Do not mix two individually valid snapshots after a concurrent transfer.
     rows, warnings = [], []
     for key in present:
         try:
-            rows.extend(library.catalog(root=root, source=key)['events'])
+            rows.extend(read(key))
         except INVALID:
             warnings.append(SOURCES[key] + '清单或报告库核验失败，请核对资料与版本后刷新。')
     if len(present) == 2 and not warnings:
@@ -37,8 +42,8 @@ def _rows(root):
     return rows, warnings
 
 
-def activities(settings):
-    rows, warnings = _rows(settings.root)
+def activities(settings, *, selected=None):
+    rows, warnings = _rows(settings.root, selected)
     result = []
     markdown = MarkdownIt('commonmark', {'html': False})
     for row in rows:
@@ -49,9 +54,15 @@ def activities(settings):
         item['materials'] = [
             {k: m[k] for k in ('kind', 'label', 'path')} for m in row['materials']
             if Path(m['path']).parts[0] == '1财报']
-        if row['status'] in ('同版', '旧版'):
+        if len(row['candidates']) > 1:
+            # Legacy hints lack per-page verification and must remain unlinked.
+            item['pages'] = [
+                {k: page[k] for k in ('html', 'title', 'status')}
+                for page in row['candidates'] if page.get('reading_sha256') and page.get('title')
+                and page.get('status') in ('同版', '旧版')]
+        elif row['status'] in ('同版', '旧版'):
             item['page'] = row['candidates'][0]['html']
-        if row['status'] in ('缺篇', '旧版'):
+        if row['status'] in ('缺篇', '旧版') and len(row['candidates']) <= 1:
             item['selection'] = {k: row.get(k) for k in (
                 'source', 'event_id', 'company', 'event_date', 'title', 'status',
                 'catalog_sha256', 'reading_sha256', 'audio_sha256')}
@@ -62,11 +73,13 @@ def activities(settings):
 def validate_selection(settings, selected):
     if not isinstance(selected, list) or not selected:
         raise ValueError('请在公司活动页选择需要制作的场次。')
-    current = {row['selection']['event_id']: row['selection']
-               for row in activities(settings)['items'] if 'selection' in row}
     for entry in selected:
-        if not isinstance(entry, dict) or not isinstance(entry.get('event_id'), str):
+        if (not isinstance(entry, dict) or not isinstance(entry.get('event_id'), str)
+                or entry.get('source') not in tuple(SOURCES)):
             raise ValueError('场次格式无效。')
+    current = {row['selection']['event_id']: row['selection']
+               for row in activities(settings, selected=selected)['items'] if 'selection' in row}
+    for entry in selected:
         if current.pop(entry['event_id'], None) != entry:
             raise Conflict('场次重复、资料版本或网页状态已变化，请刷新公司活动后重新选择。')
 

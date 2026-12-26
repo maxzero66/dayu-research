@@ -15,6 +15,20 @@ from markdown_it import MarkdownIt
 from schemas.file_transactions import locked, write_bytes, write_json
 
 ROOT = Path(__file__).resolve().parents[2]
+TRANSFER = Path('records/disclosure/股东大会清单移交.json')
+
+
+def _check_transfer(root):
+    # The transfer holds both view locks. Check under either one, including on recovery.
+    if (root / TRANSFER).exists():
+        raise ValueError('股东大会清单移交未完成，请先核对并接续原移交')
+
+
+def _selected(data, event_ids):
+    if event_ids is None:
+        return data
+    return dict(data, summary_md='', notes_md='',
+                events=[e for e in data['events'] if e['event_id'] in event_ids])
 
 
 def digest(path):
@@ -127,11 +141,10 @@ class Catalog:
         sections = [f'# {self.path.stem}', header, data['summary_md'], '\n'.join(lines), data['notes_md']]
         return ('\n\n'.join(filter(None, sections)) + '\n').encode()
 
-    def validate(self, data, root, existing_ids=None):
+    def validate(self, data, root, existing_ids=None, *, event_ids=None):
         """Validate a reviewed snapshot against current tracking and local bytes."""
         schema = json.loads(self.schema.read_bytes())
         Draft202012Validator(schema, format_checker=Draft202012Validator.FORMAT_CHECKER).validate(data)
-        tracked = self.load_events(root)
         seen = set()
         last = data['updated_on']
         for event in data['events']:
@@ -143,10 +156,14 @@ class Catalog:
             if added > last:
                 raise ValueError('资料新增日越界或未按倒序排列')
             last = added
-            _check_files(root, event)
-            self.check_event(root, event, tracked.get(key), existing_ids)
         view = self.render(data)
-        targets = _check_links(root, view)
+        # Verify the complete pair, but follow only the selected rows' references.
+        data = _selected(data, event_ids)
+        tracked = self.load_events(root) if event_ids is None or data['events'] else {}
+        for event in data['events']:
+            _check_files(root, event)
+            self.check_event(root, event, tracked.get(event['event_id']), existing_ids)
+        targets = _check_links(root, view if event_ids is None else self.render(data))
         files = {item['path'] for e in data['events'] for item in e['materials']}
         if not files.issubset(targets):
             raise ValueError('Markdown 未生成全部资料链接')
@@ -160,24 +177,33 @@ class Catalog:
             if overlap:
                 raise ValueError(f'两份清单场次 ID 冲突 {sorted(overlap)}')
 
-    def _read_pair(self, root, catalog, view):
+    def _read_pair(self, root, catalog, view, event_ids=None):
         data = json.loads(catalog.read_bytes())
         self._check_ids(root, data)
-        expected, links = self.validate(data, root)
+        expected, links = self.validate(data, root, event_ids=event_ids)
         if view.read_bytes() != expected:
             raise ValueError('Markdown 与已核 JSON 不一致')
+        data = _selected(data, event_ids)
         events = data['events']
-        return data, dict(json_sha256=digest(catalog), markdown_sha256=digest(view), local_links=links,
-                          companies=len({e['company'] for e in events}), events=len(events),
-                          materials=sum(len(e['materials']) for e in events))
+        checks = dict(json_sha256=digest(catalog), markdown_sha256=digest(view), local_links=links,
+                      companies=len({e['company'] for e in events}), events=len(events),
+                      materials=sum(len(e['materials']) for e in events))
+        if event_ids is not None:
+            checks['verified_event_ids'] = [e['event_id'] for e in events]
+        return data, checks
 
-    def read_catalog(self, root=ROOT):
-        """Read a consistent, verified pair under the same locks as the writer."""
+    def read_catalog(self, root=ROOT, *, event_ids=None):
+        """Read a consistent pair. A scoped read returns only matching rows in this catalog."""
         root = Path(root).resolve()
         if not (root / self.path).is_file() or not (root / self.view).is_file():
             raise FileNotFoundError('累计清单缺失')
         with locked(root / self.view) as view, locked(root / self.path) as catalog:
-            return self._read_pair(root, catalog, view)
+            _check_transfer(root)
+            if event_ids is not None:
+                if isinstance(event_ids, str):
+                    raise ValueError('场次 ID 请逐项传入列表')
+                event_ids = set(event_ids)
+            return self._read_pair(root, catalog, view, event_ids)
 
     def publish(self, data, base_sha256, root=ROOT):
         """Compare and swap a complete reviewed snapshot, preserving the legacy view lock."""
@@ -188,6 +214,7 @@ class Catalog:
                 locks.enter_context(locked(root / self.peer.with_suffix('.md')))
             view = locks.enter_context(locked(root / self.view))
             catalog = locks.enter_context(locked(root / self.path))
+            _check_transfer(root)
             base = catalog if catalog.exists() else view
             if base_sha256 != (digest(base) if base.exists() else 'new'):
                 raise ValueError('清单版本已变化，请重读并合并')

@@ -327,6 +327,10 @@ class JobTests(unittest.TestCase):
         with patch.object(self.jobs.connection, 'status', return_value={'available': False, 'message': '合成离线'}), patch('src.website.jobs.subprocess.run') as process:
             self.jobs.run_one(); process.assert_not_called()
         self.assertEqual(self.jobs.get(other['id'])['status'], 'failed')
+        with patch.object(self.jobs.connection, 'submit') as send:
+            self.assertEqual(self.jobs.submit(other)['status'], 'failed')
+            self.assertFalse(self.jobs.run_one())
+            send.assert_not_called()
 
     def test_queue_timeout_is_unknown_and_never_automatically_retried(self):
         import subprocess

@@ -7,7 +7,8 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from src.tasks.ir_public_events import catalog
-from src.website.activities import activities
+from src.web_transcript.site import AUDIO_EXTENSIONS
+from src.website.activities import activities, validate_selection
 from src.website.app import create_app
 from src.website.auth import AuthStore
 from src.website.data import Conflict
@@ -58,17 +59,42 @@ class ActivityTests(unittest.TestCase):
         (self.out / 'index.html').write_text('<script>notTrusted()</script>')
         (self.out / 'secret.json').write_text('hidden')
         (self.out / 'other.html').symlink_to(self.root / 'AGENTS.md')
-        media = self.out / 'assets/page/audio.mp3'
-        media.parent.mkdir(parents=True)
-        media.write_bytes(b'123456789')
+        assets = self.out / 'assets/page'
+        assets.mkdir(parents=True)
+        (assets / 'other.ogg').write_bytes(b'not a recording')
+        (assets / 'audio.txt').write_bytes(b'not a recording')
         page = client.get('/public-events/index.html')
         csp = page.headers['Content-Security-Policy']
         self.assertRegex(csp, r"script-src 'sha256-[^']+';")
         self.assertNotIn('sha256-', client.get('/').headers['Content-Security-Policy'])
-        for bad in ('other.html', 'secret.json', 'assets/page/data.json', 'assets/index.html'):
+        for bad in ('other.html', 'secret.json', 'assets/page/data.json', 'assets/index.html',
+                    'assets/page/other.ogg', 'assets/page/audio.txt'):
             self.assertEqual(client.get('/public-events/'+bad).status_code,404)
-        audio = client.get('/public-events/assets/page/audio.mp3',headers={'Range':'bytes=3-6'})
-        self.assertEqual((audio.status_code,audio.content),(206,b'4567'))
+        for suffix in AUDIO_EXTENSIONS:
+            with self.subTest(suffix=suffix):
+                (assets / ('audio' + suffix)).write_bytes(b'123456789')
+                url = '/public-events/assets/page/audio' + suffix
+                response = client.get(url)
+                self.assertEqual((response.status_code, response.content), (200, b'123456789'))
+                self.assertEqual(response.headers['content-type'],
+                                 {'.mp3': 'audio/mpeg', '.m4a': 'audio/mp4'}.get(suffix, 'audio/' + suffix[1:]))
+                audio = client.get(url, headers={'Range':'bytes=3-6'})
+                self.assertEqual((audio.status_code,audio.content),(206,b'4567'))
+        client.cookies.clear()
+        self.assertEqual(client.get('/public-events/assets/page/audio.ogg', follow_redirects=False).status_code, 303)
+
+    def test_multiple_reports_only_link_verified_editions(self):
+        pages = [dict(title='主会', html='main.html', status='同版', reading_sha256='a'*64),
+                 dict(title='问答', html='qa.html', status='旧版', reading_sha256='b'*64),
+                 dict(title='待核', html='pending.html', status='待核', reading_sha256='c'*64),
+                 dict(html='legacy.html', localId='possible')]
+        row = dict(materials=[], limitations=None, status='待核', candidates=pages)
+        with patch('src.website.activities._rows', return_value=([row], [])):
+            item, = activities(self.settings)['items']
+        self.assertEqual(item['pages'], [dict(title='主会', html='main.html', status='同版'),
+                                         dict(title='问答', html='qa.html', status='旧版')])
+        self.assertNotIn('page', item)
+        self.assertNotIn('selection', item)
 
     def test_partial_error_and_fresh_install(self):
         (self.root / 'output/股东大会.md').write_text('missing JSON')
@@ -78,6 +104,38 @@ class ActivityTests(unittest.TestCase):
         for name in (catalog.VIEW, catalog.CATALOG, 'output/股东大会.md'):
             (self.root / name).unlink()
         self.assertEqual(activities(self.settings),dict(items=[],warnings=[]))
+
+    def test_validate_selection_checks_only_requested_materials_even_with_partial_catalog(self):
+        data, checks = catalog.read_catalog(self.root)
+        first, = data['events']
+        other = self.root / '1财报/Other/other.md'
+        other.parent.mkdir()
+        other.write_text('other')
+        material = dict(first['materials'][0], path=other.relative_to(self.root).as_posix(),
+                        sha256=catalog.digest(other))
+        second = dict(first, company='Other', event_id='two', materials=[material])
+        data['events'].append(second)
+        (self.root / catalog.FOLLOWUP).write_text(json.dumps({'events': {'opaque:one': first, 'two': second}}))
+        catalog.publish(data, checks['json_sha256'], self.root)
+        a, b = [row['selection'] for row in activities(self.settings)['items']]
+        other.write_text('未核更改')
+        self.assertEqual(activities(self.settings)['items'], [])
+        validate_selection(self.settings, [a])
+        (self.root / 'output/股东大会.md').write_text('未完成')
+        validate_selection(self.settings, [a])
+        for invalid in ([b], [a, b], [a, a], [dict(a, source='meetings')], [dict(a, catalog_sha256='old')]):
+            with self.assertRaises(Conflict):
+                validate_selection(self.settings, invalid)
+
+    def test_validate_selection_does_not_mix_snapshots_after_transfer(self):
+        selected = activities(self.settings)['items'][0]['selection']
+        (self.root / 'output/股东大会.md').write_text('模拟跨表变化')
+        with patch('src.website.activities.library.catalog',
+                   side_effect=[ValueError('跨清单变化'), {'events': []}, {'events': []}]) as read:
+            with self.assertRaisesRegex(Conflict, '两份清单正在变化'):
+                validate_selection(self.settings, [selected])
+            self.assertEqual([c.kwargs['event_ids'] for c in read.call_args_list],
+                             [['opaque:one'], ['opaque:one'], []])
 
     def test_selection_integrity_replay_and_continuation(self):
         selected = activities(self.settings)['items'][0]['selection']

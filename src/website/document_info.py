@@ -159,7 +159,7 @@ def describe(path, content, kind=None, batch=None):
         filename_date = parse_date(match['date'])
         explicit_date = labelled_date(intro, r'(?:研究)?基准日')
         baseline = explicit_date or filename_date
-        cutoff_date = labelled_date(intro, r'信息(?:截止|截至)')
+        cutoff_date = labelled_date(intro, r'信息(?:截止|截至)日?')
         market, security = '', '代码 ' + ticker
         for code, label in [('SZ', '深市'), ('SH', '沪市'), ('HK', '港股'), ('US', '美股'), ('TW', '台股')]:
             if re.search(r'(?<![A-Za-z0-9])' + re.escape(ticker) + r'\.' + code + r'(?![A-Za-z0-9])', intro, re.I):

@@ -169,7 +169,10 @@ def parse_markdown(text):
         elif key == "正文语言" and value == "中文" and "language" not in data:
             data["language"] = "zh"
         elif key == "来源" and "sourceUrl" not in data:
-            if data.get("language") == "zh" and value and "[" not in value:
+            # A named provider can have no public URL. Never treat a broken
+            # link, a URL or a file path as a provider name.
+            if (re.search(r"[^\W\d_]", value)
+                    and not re.search(r"[\[\]<>/\\:：@]|\w\.[a-zA-Z]{2,}\b", value)):
                 data["sourceUrl"], data["sourceLabel"] = "", value
                 continue
             links = _link(value)
@@ -215,7 +218,9 @@ def parse_markdown(text):
         # Legacy drafts may lack the marker. Leave ambiguous text for source review.
         chinese = data.get("language") == "zh"
         if chinese:
-            if not re.search(r"[\u3400-\u9fff]", blocks[0]):
+            numeric = re.fullmatch(r"[+＋\-−－]?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:[.．]\d+)?[%％‰]?[。.!！?？]?",
+                                   content.strip())
+            if not numeric and not re.search(r"[\u3400-\u9fff]", blocks[0]):
                 raise ValueError(f"第 {n} 段请核对中文原文")
         elif (blocks[0].startswith("<!-- 中文原文 -->") or
                 (re.search(r"[\u3400-\u9fff]", blocks[0]) and not re.search(r"[a-zA-Z]", blocks[0]))):

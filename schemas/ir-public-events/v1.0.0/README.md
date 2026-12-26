@@ -15,4 +15,6 @@
 
 Python 调用 `from src.tasks.ir_public_events.catalog import read_catalog`，`data, checks = read_catalog()` 返回同次核验的清单和哈希、计数。下游按版本冻结所选资料，使用前复核文件哈希。不得向客户端直接暴露本地路径或整份底稿。
 
+定向只读选篇用 `read_catalog(event_ids=[场次ID])`。核整表结构、ID 互斥及 Markdown 一致性，仅追查命中场次的跟进、依据、链接与实际资料版本。返回的文件哈希仍指整表，`data.events`、计数和 `checks.verified_event_ids` 仅含本表命中项，摘要和注记留空。两表合查后按请求核齐 ID，缺项待核。发布及交付验收仍核整表全部资料。已收录股东大会的归属变更由财报任务按[历史场次移交](../../../src/tasks/financial_reports/README.md#历史场次移交)办理。
+
 沿 `schemas.file_transactions.locked` 先锁 Markdown 再锁 JSON。锁内重读和核对基线，核对跟进身份、稿件与录音路径及哈希，逐文件原子替换，最后写 JSON。读回时从 JSON 重新渲染并逐字节比对 Markdown。两个文件没有跨文件原子替换保证。若中途退出，两份不一致不得交付。仅在旧 JSON 基线未变且 Markdown 已等于原已核候选视图时，沿原候选补齐 JSON。两份都写完则只核验，其他冲突查明后合并。修复清单不触发业务通知。
