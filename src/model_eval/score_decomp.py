@@ -22,12 +22,14 @@ import time
 from typing import Any
 import unicodedata
 
+from src.research_tools.artifacts import write_bytes_new, write_json_new
+
 from .common import (
     FIXTURES_DIR,
     extract_json_object,
     load_json,
     load_run_plan_for_suite,
-    save_json,
+    score_output_dir,
 )
 
 _VALID_DISPOSITIONS = {"extractable", "infeasible", "bounded", "source_unreadable"}
@@ -490,7 +492,7 @@ def _read_summary_submission(
     return parsed, err
 
 
-def score_decomp_run_dir(run_dir: Path) -> dict[str, Any]:
+def score_decomp_run_dir(run_dir: Path, *, score_dir: Path | None = None) -> dict[str, Any]:
     """Score all routes recorded under `<run_dir>/decomp/` and write JSON + compact review sheet."""
     run_dir = run_dir.resolve()
     if not run_dir.is_dir():
@@ -574,8 +576,9 @@ def score_decomp_run_dir(run_dir: Path) -> dict[str, Any]:
         routes_out[route_name] = scored
 
     report = {"suite": "decomp", "routes": routes_out}
-    save_json(run_dir / "decomp_scores.json", report)
-    (run_dir / "decomp_report.md").write_text(render_decomp_markdown(report), encoding="utf-8")
+    destination = score_dir or score_output_dir(run_dir, ["decomp"])
+    write_json_new(destination / "decomp_scores.json", report)
+    write_bytes_new(destination / "decomp_report.md", render_decomp_markdown(report).encode("utf-8"))
     return report
 
 

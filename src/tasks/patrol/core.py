@@ -119,7 +119,7 @@ def merge_send_result(control, data, key, result):
     return current
 
 
-def notify(control, rpc, company, key, text, purpose='contact'):
+def notify(control, rpc, company, key, text, purpose='contact', *, resume_not_sent=False):
     if purpose not in {'contact', 'guidance', 'stop'}:
         raise ValueError('通知用途须为contact/guidance/stop')
     stopped = purpose == 'stop'
@@ -140,14 +140,26 @@ def notify(control, rpc, company, key, text, purpose='contact'):
             verify_notice(control, prior)
             if (prior['thread_id'], prior['sha256'], prior['purpose']) != (target, digest, purpose):
                 raise ValueError('同一消息key绑定了不同内容或目标')
-            return dict(prior)  # Accepted, failed, or unknown: never blindly resend.
-        if any((r.get('thread_id'), r.get('sha256'), r.get('purpose')) == (target, digest, purpose)
-               for r in records.values()):
-            raise ValueError('相同通知已有其他key；核对原消息，禁止换key重发')
-        record = {'company': company, 'thread_id': target, 'purpose': purpose,
-                  'owner': control.owner, 'cycle_started_at': control.cycle,
-                  'sha256': digest, 'text': text, 'clientUserMessageId': str(uuid.uuid4()),
-                  'state': 'reserved', 'reserved_at': now()}
+            if not resume_not_sent:
+                return dict(prior)  # Ordinary calls never retry.
+            if (stopped or prior['state'] != 'not_sent' or prior['company'] != company
+                    or not prior.get('receipt_path') or prior.get('attempted_at')
+                    or prior.get('readback', {}).get('message_in_context')):
+                raise ValueError('仅可接续本轮已核实未发起投递的原通知')
+            # Claim the original key before releasing the lock. Keep the old receipt immutable.
+            record = dict(prior, previous_receipt=prior['receipt_path'])
+            for field in ('error', 'finished_at', 'receipt_path'):
+                record.pop(field, None)
+        else:
+            if resume_not_sent:
+                raise ValueError('没有可接续的原通知')
+            if any((r.get('thread_id'), r.get('sha256'), r.get('purpose')) == (target, digest, purpose)
+                   for r in records.values()):
+                raise ValueError('相同通知已有其他key；核对原消息，禁止换key重发')
+            record = {'company': company, 'thread_id': target, 'purpose': purpose,
+                      'owner': control.owner, 'cycle_started_at': control.cycle,
+                      'sha256': digest, 'text': text, 'clientUserMessageId': str(uuid.uuid4())}
+        record.update(state='reserved', reserved_at=now())
         records[key] = record
         write_json(control.path, data)
     attempted = False
@@ -187,7 +199,8 @@ def notify(control, rpc, company, key, text, purpose='contact'):
     record['finished_at'] = now()
     receipts = control.path.parent / 'communication_receipts'
     receipts.mkdir(exist_ok=True)
-    receipt_path = receipts / (record['clientUserMessageId'] + '.json')
+    suffix = f'-{uuid.uuid4()}' if resume_not_sent else ''
+    receipt_path = receipts / (record['clientUserMessageId'] + suffix + '.json')
     record['receipt_path'] = str(receipt_path)
     with locked(receipt_path):
         write_json(receipt_path, record)

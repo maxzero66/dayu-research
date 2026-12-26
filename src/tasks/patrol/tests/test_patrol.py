@@ -103,7 +103,50 @@ class PatrolTests(unittest.TestCase):
         self.assertEqual(notify(self.control, rpc, '公司', 'k', self.text)['state'], 'send_result_unknown')
         calls = len(rpc.calls)
         notify(self.control, rpc, '公司', 'k', self.text)
+        with self.assertRaises(ValueError):
+            notify(self.control, rpc, '公司', 'k', self.text, resume_not_sent=True)
         self.assertEqual(len(rpc.calls), calls)
+
+    def test_explicit_resume_unsent_claims_key_once_and_preserves_receipt(self):
+        rpc = FakeRPC(self.root, 'notLoaded')
+        args = (self.control, rpc, '公司', 'k', self.text)
+        prior = notify(*args)
+        self.assertEqual(prior['state'], 'not_sent')
+        old_path = Path(prior['receipt_path'])
+        original = old_path.read_bytes()
+        rpc.status = 'idle'
+        self.assertEqual(notify(*args), prior)
+        call = rpc.call
+        def interleave(method, params):
+            if method == 'thread/read':
+                with self.assertRaises(ValueError):
+                    notify(*args, resume_not_sent=True)
+            return call(method, params)
+        with patch.object(rpc, 'call', interleave):
+            result = notify(*args, resume_not_sent=True)
+        self.assertEqual(result['state'], 'server_accepted_pending_receipt')
+        self.assertEqual(result['clientUserMessageId'], prior['clientUserMessageId'])
+        self.assertEqual(result['previous_receipt'], str(old_path))
+        self.assertEqual(old_path.read_bytes(), original)
+        self.assertTrue(Path(result['receipt_path']).is_file())
+        self.assertNotIn('error', result)
+        with self.assertRaises(ValueError):
+            notify(*args, resume_not_sent=True)
+        self.assertEqual([m for m, _ in rpc.calls], ['thread/read', 'thread/read', 'turn/start'])
+
+    def test_resume_unsent_requires_same_active_original(self):
+        rpc = FakeRPC(self.root, 'notLoaded')
+        args = (self.control, rpc, '公司', 'k', self.text)
+        with self.assertRaises(ValueError):
+            notify(*args, resume_not_sent=True)
+        notify(*args)
+        rpc.status = 'active'
+        with self.assertRaises(ValueError):
+            notify(*args[:-1], self.text + 'changed', resume_not_sent=True)
+        self.control.update(lambda d: d.update(lifecycle='stopped'))
+        with self.assertRaises(ValueError):
+            notify(*args, resume_not_sent=True)
+        self.assertEqual([m for m, _ in rpc.calls], ['thread/read'])
 
     def test_steer_timeout_reconciles_only_on_evidence_in_bound_turn(self):
         rpc = FakeRPC(self.root, error=True)
@@ -346,6 +389,21 @@ class PatrolTests(unittest.TestCase):
         with patch('src.tasks.patrol.reminder.subprocess.run') as proc:
             send_due(self.control, data)
             proc.assert_not_called()
+
+    def test_reminder_retains_outcome_without_raw_command_output(self):
+        marker = 'mock-debug-marker'
+        for code, state in [(0, 'queued'), (1, 'send_failed'), (None, 'send_result_unknown')]:
+            self.write(self.data)
+            def fake(*args):
+                if code is None:
+                    raise TimeoutError(marker)
+                return subprocess.CompletedProcess([], code, marker, marker)
+            result = send_due(self.control, self.data, fake)
+            self.assertEqual(result['state'], state)
+            self.assertEqual(result.get('returncode'), code)
+            self.assertEqual(result['wake_id'], 'probe')
+            self.assertNotIn(marker, self.path.read_text())
+            self.assertNotIn(marker, (self.path.parent / 'wake.jsonl').read_text())
 
     def test_reminder_crash_after_acceptance_never_resends(self):
         sent = []

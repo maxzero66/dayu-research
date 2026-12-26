@@ -18,6 +18,7 @@ def main(argv=None):
     send.add_argument('--key', required=True)
     send.add_argument('--message-file', required=True)
     send.add_argument('--purpose', choices=['contact', 'guidance', 'stop'], default='contact')
+    send.add_argument('--resume-not-sent', action='store_true', help='原授权仍有效且已核实未发起投递时，显式接续原通知')
     send.add_argument('--socket', help='省略时使用控制记录transport.socket；只连接已运行实例')
     check = sub.add_parser('readback', help='只读核对原消息进入目标上下文；不推定Agent确认')
     check.add_argument('--key', required=True)
@@ -34,7 +35,8 @@ def main(argv=None):
         parser.error('缺少已核定的运行中App Server socket')
     with RPC(socket) as rpc:
         if args.action == 'notify':
-            result = notify(control, rpc, args.company, args.key, Path(args.message_file).read_text(), args.purpose)
+            result = notify(control, rpc, args.company, args.key, Path(args.message_file).read_text(),
+                            args.purpose, resume_not_sent=args.resume_not_sent)
         else:
             result = readback(control, rpc, args.key)
     # Complete content and receipts remain in the control record, not repeated in stdout.

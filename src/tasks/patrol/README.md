@@ -68,7 +68,9 @@ control.update(lambda current: current.update(last_reminder_received={
 
 同一逻辑通知固定一个 `--key`。工具锁内登记负责人、轮次、目标、原文哈希、稳定 `clientUserMessageId` 和发送意图；同轮同 key 重调用返回已存状态，相同消息换 key 被拒绝。旧轮次记录保持原身份，新轮次使用新 key；禁止用旧接受回执证明新轮次已对接。核目标线程实际 cwd 属于本项目后，运行中使用绑定最新 `expectedTurnId` 的 `turn/steer`，在线空闲使用 `turn/start`；未加载或未知状态不发送、不自动 resume，不改模型或权限。失败或结果未知保留原记录，不自动重试。运行轮次可用 `--purpose contact` 或 `guidance`。控制记录确认该轮次已停止后，使用 `--purpose stop` 发送停止告知。
 
-完整记录位于控制的 `communications[key]`，发送尝试另留 `communication_receipts/<clientUserMessageId>.json`，即使轮次被替换仍保留回执。服务端接受只记 `server_accepted_pending_receipt`。
+完整记录位于控制的 `communications[key]`，首次尝试另留 `communication_receipts/<clientUserMessageId>.json`，即使轮次被替换仍保留回执。服务端接受只记 `server_accepted_pending_receipt`。
+
+原键状态为 `not_sent` 且无 `attempted_at` 时，主 Agent 先按[巡查协议第三节](../../../handbook/巡查与指导.md#1-按环境及方向核定投递方式)核对原授权、未投递回执、原目标及待处理指令。符合接续条件才在原 `notify` 命令上附加 `--resume-not-sent`。工具锁内认领原键，复用消息 ID，重新核对目标后才投递。接续回执由 `receipt_path` 定位，`previous_receipt` 保留前次入口。
 
 ```sh
 .venv/bin/python -m src.tasks.patrol \
@@ -99,7 +101,7 @@ control.update(lambda current: current.update(last_reminder_received={
   --owner MAIN_THREAD_ID --cycle 'CYCLE_ISO' remind
 ```
 
-工作器持有单实例排他锁，写入实际 PID 和轮次，只用 `codex queue --resume` 发给绑定的主线程；不发公司任务。发送前在控制的 `reminder_delivery` 持久保存负责人、轮次、计划时点、稳定提醒 ID 和 `sending` 意图，才调用发送命令。成功返回后保存回执，并按 `interval_seconds`（默认由主 Agent 设1800）安排下一次。`wake.jsonl` 保留各次结果；控制分别记录 `last_send`、`last_enqueued`、实际收件及实际巡查完成。
+工作器持有单实例排他锁，写入实际 PID 和轮次，只用 `codex queue --resume` 发给绑定的主线程；不发公司任务。发送前在控制的 `reminder_delivery` 持久保存负责人、轮次、计划时点、稳定提醒 ID 和 `sending` 意图，才调用发送命令。成功返回后保存回执，并按 `interval_seconds`（默认由主 Agent 设1800）安排下一次。`wake.jsonl` 保留各次结果；控制分别记录 `last_send`、`last_enqueued`、实际收件及实际巡查完成。新回执按原提醒身份记录状态和返回码或异常类型，原始命令输出如需调试只留在 `orch/`。
 
 重启遇到未决 `sending`、发送超时或异常时，将该意图保留为 `send_result_unknown`；失败或未知均记录提醒异常、清空 `next_wake_at` 并退出工作器，保持巡查 `lifecycle`。主 Agent 核对原 ID、原消息及发送回执，禁止自动重发该到期提醒。已核入队的意图记 `queued`；证实未发送的意图记 `not_sent_confirmed`，保存核对证据后才可安排一次新的自检。结果仍未知时保留原意图，不通过新 ID、另一进程或渠道绕过。修复并安排未来提醒后，对原轮次重新验收；禁止补执行漏过的公司巡查。权限不足按环境审批，不建立第二实例。
 

@@ -18,12 +18,14 @@ import time
 from typing import Any
 import unicodedata
 
+from src.research_tools.artifacts import write_bytes_new, write_json_new
+
 from .common import (
     FIXTURES_DIR,
     extract_json_object,
     load_json,
     load_run_plan_for_suite,
-    save_json,
+    score_output_dir,
 )
 
 DASH_SET = {"-", "–", "—", "―", "－", "−", "--", "——", "––"}
@@ -608,7 +610,37 @@ def _split_top_level_clauses(text: str) -> list[str]:
     return clauses
 
 
-def _parse_multi_unit_clause(clause: str) -> tuple[str | None, str | None, bool]:
+def _label_unit(label: str, rows: list[dict[str, Any]]) -> tuple[str | None, str | None] | None:
+    """Resolve only unambiguous row names or explicit amount/rate labels in the key."""
+    def name(text: str) -> str:
+        return canonicalize_label(re.sub(r"\s*\([^()]*\)$", "", text.strip().removesuffix("行").strip()))
+
+    label = name(label)
+    matches = set()
+    units = set()
+    for row in rows:
+        if row.get("source_unit"):
+            currency, scale, valid = _parse_unit_atom(row["source_unit"])
+            if not valid:
+                continue
+            unit = (currency, scale)
+        else:
+            kinds = {infer_cell_kind(v) for v in row["values"]} - {"blank", "marker", "unreadable"}
+            if kinds not in ({"percent"}, {"ppts"}):
+                continue
+            unit = (None, next(iter(kinds)))
+        units.add(unit)
+        if label in {name(path) for path in [row["path"], *row.get("aliases", [])]}:
+            matches.add(unit)
+    if not matches:
+        if re.search(r"(?:占比|比重|增速|增长率|百分比|比例|利润率|\bpercent(?:age)?|\bmargin)$", label):
+            matches = {u for u in units if u[1] == "percent"}
+        elif re.search(r"(?:金额|总额|总收入|总支出|\bamount)$", label):
+            matches = {u for u in units if u[1] not in {"percent", "ppts"}}
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
+def _parse_multi_unit_clause(clause: str, rows: list[dict[str, Any]]) -> tuple[str | None, str | None, bool]:
     """Parse one clause of a multi-unit prose description into a single verified unit atom."""
     s = _to_simplified(_norm_basic(clause)).lower()
     if not s:
@@ -630,7 +662,9 @@ def _parse_multi_unit_clause(clause: str) -> tuple[str | None, str | None, bool]
             depth = max(0, depth - 1)
         elif depth == 0 and ch in (":", "为"):
             last_sep_idx = idx
+    labels = []
     if last_sep_idx >= 0:
+        labels.append(rhs[:last_sep_idx])
         rhs = rhs[last_sep_idx + 1 :].strip()
 
     # Inspect parenthetical annotations: either benign metadata or an exact-synonym unit atom
@@ -641,6 +675,8 @@ def _parse_multi_unit_clause(clause: str) -> tuple[str | None, str | None, bool]
         nonlocal invalid_paren
         inner = match.group(1).strip()
         if not inner or _UNIT_CLAUSE_BENIGN_PAREN_RE.fullmatch(inner):
+            if inner:
+                labels.append(inner)
             return " "
         inner_clean = re.sub(r"\byoy\b|同比|环比", " ", inner).strip()
         if not inner_clean:
@@ -665,13 +701,18 @@ def _parse_multi_unit_clause(clause: str) -> tuple[str | None, str | None, bool]
     oc, osc, ook = _parse_unit_atom(outer_clean)
     if not ook:
         return None, None, False
+    for label in labels:
+        expected = _label_unit(label, rows)
+        if expected is not None and expected != (oc, osc):
+            return None, None, False
     for ic, isc in paren_atoms:
         if (ic, isc) != (oc, osc):
             return None, None, False
     return oc, osc, True
 
 
-def _check_multi_unit(expected_unit: str, actual_unit: str) -> bool:
+def _check_multi_unit(table_key: dict[str, Any], actual_unit: str) -> bool:
+    expected_unit = table_key["unit"]
     exp_parts = [p.strip() for p in re.split(r"[/／╱]", expected_unit) if p.strip()]
     exp_atoms: set[tuple[str | None, str | None]] = set()
     exp_currencies: set[str] = set()
@@ -705,7 +746,7 @@ def _check_multi_unit(expected_unit: str, actual_unit: str) -> bool:
 
     found_atoms: set[tuple[str | None, str | None]] = set()
     for cl in clauses:
-        ac, asc, aok = _parse_multi_unit_clause(cl)
+        ac, asc, aok = _parse_multi_unit_clause(cl, table_key["rows"])
         if not aok:
             return False
         if (ac, asc) not in exp_atoms:
@@ -725,7 +766,7 @@ def _check_table_unit(table_key: dict[str, Any], actual_unit: Any) -> bool:
         return True
 
     if "/" in expected_unit:
-        return _check_multi_unit(expected_unit, actual_unit)
+        return _check_multi_unit(table_key, actual_unit)
 
     ok, _ = check_value_match(expected_unit, actual_unit, "unit")
     if ok:
@@ -1095,7 +1136,7 @@ def _read_ocr_summary(summary_path: Path) -> tuple[dict[str, Any] | None, str | 
     return parsed, err
 
 
-def score_ocr_run_dir(run_dir: Path) -> dict[str, Any]:
+def score_ocr_run_dir(run_dir: Path, *, score_dir: Path | None = None) -> dict[str, Any]:
     """Score all routes recorded under `<run_dir>/ocr/` and write JSON + Markdown reports."""
     run_dir = run_dir.resolve()
     if not run_dir.is_dir():
@@ -1182,8 +1223,9 @@ def score_ocr_run_dir(run_dir: Path) -> dict[str, Any]:
         routes_out[route_name] = scored
 
     report = {"suite": "ocr", "routes": routes_out}
-    save_json(run_dir / "ocr_scores.json", report)
-    (run_dir / "ocr_report.md").write_text(render_ocr_markdown(report), encoding="utf-8")
+    destination = score_dir or score_output_dir(run_dir, ["ocr"])
+    write_json_new(destination / "ocr_scores.json", report)
+    write_bytes_new(destination / "ocr_report.md", render_ocr_markdown(report).encode("utf-8"))
     return report
 
 

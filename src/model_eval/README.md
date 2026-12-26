@@ -58,7 +58,7 @@
 ### 2. 重评与校验
 
 ```bash
-# 对已有运行目录瞬间重评（< 0.1s；自动按 run_plan.json 核对计划分母，拒绝干跑目录）
+# 按 run_plan.json 核对计划分母，拒绝干跑目录。新评分位置见返回的 score_dir
 .venv/bin/python -m src.model_eval score orch/model_eval/eval-20261222-180000
 
 # 校验两套测试集 manifest、SHA256、引用关系与答案键结构完整性
@@ -73,6 +73,8 @@
 - `decomp/<route>/<case_id>/summary.json`、`ocr/<route>/<task_id>/summary.json`：runner 原始 schema v2 回执（失败或超时自动隔离并落盘，不阻断同批其余任务）。
 - `ocr_scores.json` & `ocr_report.md`：按 L1–L4 分层、按单元格类型（数字/标记/留白/遮挡拒答）、完整表、**遮挡幻觉数**与解析/缺失诊断的自动评分报告。
 - `decomp_scores.json` & `decomp_report.md`：按 L1–L4 分层的可行性 F、数值/区间全中、来源页锚点命中、已知陷阱命中、解析/缺失诊断，以及供快速人工/盲评复核推理（R 维度）的精简对照表。
+
+`score` 在所选套件均无评分或报告时补写原目录，已有任一结果时写入 `<run_dir>/rescore-<唯一标识>/`，保留原结果。重评只生成所选套件的评分和报告。引用、修订与汇总按[模型能力测试](../../handbook/模型能力测试.md)执行。OCR 混合单位允许无标签写法。给出明确行标签时，完整表还须满足标签与行单位对应。
 
 ---
 
@@ -93,5 +95,5 @@
 - **子进程隔离机制**：
   - **Codex**：`--sandbox read-only`，按目标 provider 对应的 `CODEX_HOME`（含 `business` 独立目录）读取 `config.toml` 并 fail-closed 逐项禁用全部已启用 MCP（配置损坏或含无法由 `-c` 禁用的点号服务器名时拒绝启动），同时关闭 `apps`/`plugins`/`hooks`/`browser_use`/`computer_use`/`multi_agent`。
   - **Claude**：透传 `--setting-sources ""`、`--strict-mcp-config --mcp-config=<empty>` 以及最小工具集 `--tools`/`--allowedTools`（Decomp 仅 `Read,Glob,Grep,Bash`；OCR 仅 `Read`），屏蔽宿主机插件、`WebFetch`/`WebSearch`/`Agent` 与写入工具。
-  - **Antigravity (`agy`)**：透传 `--sandbox`、`--print-timeout <timeout>s`、`-- --disable-slash-commands`。因 `agy` 暂无单次运行 MCP 覆盖参数，启动前通过 `agy mcp list` 执行 fail-closed 预检，检测到已配置 MCP 时拒绝运行；此外 `agy-agent-run` 暂不支持 `--no-persist` 关闭会话留存，OCR 图片由原生工具读取而非 Codex `-i` 初始附件。
+  - **Antigravity (`agy`)**：透传 `--sandbox`、`--print-timeout <timeout>s`、`-- --disable-slash-commands`。`--dry-run` 只核 provider、输入和命令。正式运行派发前通过 `agy mcp list` 检查，检测到已配置 MCP 时拒绝运行。另因 `agy-agent-run` 暂不支持 `--no-persist` 关闭会话留存，OCR 图片由原生工具读取而非 Codex `-i` 初始附件。
 - **文件系统边界**：每题使用独立临时 `--cwd` 输入目录（仅拷入该题必要文件，不含 `answer_key.json`）并配合提示词约束；本工具按最小化原则未套用 `agent-sandbox --deny-list` OS 级禁读沙箱，跨 runtime 对比报告中按实际 runtime 分别展示。

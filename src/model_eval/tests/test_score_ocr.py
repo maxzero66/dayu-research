@@ -218,6 +218,33 @@ class TableAttributionAndSpeedTests(unittest.TestCase):
         scored_base = score_ocr_route({"O-L1-BASE": sub_base}, answer_key=self.answer_key, task_ids=["O-L1-BASE"])
         self.assertEqual(scored_base["total_correct"], 23)
 
+    def test_mixed_units_respect_labels_without_requiring_order_or_labels(self):
+        task = self.tasks_by_id["O-L3-C1"]
+        sub = self._perfect_submission(task["task_id"])
+        for unit, valid in (
+            ("% / billion RMB", True),
+            ("总收入：billion RMB；同比增速及分部占比：%", True),
+            ("总收入：%；同比增速及分部占比：billion RMB", False),
+            ("Revenue Growth 为 billion RMB；Total Revenue 为 %", False),
+            ("%(总额行)；billion RMB(占比行)", False),
+        ):
+            with self.subTest(unit=unit):
+                sub["table"]["unit"] = unit
+                result = score_table_task(task, sub)
+                self.assertEqual(result["unit_ok"], valid)
+                self.assertEqual(result["complete_table"], valid)
+                self.assertEqual(result["correct"], result["total"])
+
+        table = dict(id="A", unit="USD million / %", columns=["Q1"], rows=[
+            dict(path="Expenses", source_unit="USD million", values=["30"]),
+            dict(path="Efficiency", values=["15%"]),
+        ])
+        other = dict(task_id="A", level="L1", table=table)
+        for unit, valid in (("Efficiency: % / Expenses: USD million", True),
+                            ("Expenses: % / Efficiency: USD million", False)):
+            result = score_table_task(other, {"table": dict(table, unit=unit)})
+            self.assertEqual(result["complete_table"], valid)
+
     def test_canonicalize_labels_quotes_math_minus_t2s_and_year_protection(self):
         # Traditional Chinese (opencc) matches Simplified without conflating distinct terms
         self.assertEqual(canonicalize_label("非流動資產處置利得(附註5)"), canonicalize_label("非流动资产处置利得"))
