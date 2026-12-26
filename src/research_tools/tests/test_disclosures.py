@@ -281,6 +281,27 @@ class AttachmentTests(unittest.TestCase):
             self.assertEqual(result, json.loads((base / "attempt.json").read_text()))
             response.close.assert_called_once()
 
+    def test_receipt_masks_authorization_without_changing_request_or_payload(self):
+        public = "https://example.org/replay?eventID=13&q=a%2Fb+z&q=&pageToken=3"
+        url = public + "&session_token=REQUEST_SECRET"
+        for status in (200, 403):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                response = self.response(status=status)
+                response.url = public + "&X-Amz-Signature=REDIRECT_SECRET&%61ccess_token=OTHER_SECRET#page=2"
+                with patch.object(capture, "http_capture", return_value=response) as request:
+                    result = d.stage_attachment(url=url, output=base / "file.pdf",
+                                                record_path=base / "attempt.json", expected_format="pdf")
+                request.assert_called_once_with({"url": url, "method": "GET"})
+                self.assertEqual(json.loads((base / "attempt.json").read_text()), result)
+                self.assertNotIn("SECRET", json.dumps(result))
+                self.assertEqual(result["requested_url"], public + "&session_token=REDACTED")
+                self.assertEqual(result["final_url"], public + "&X-Amz-Signature=REDACTED&%61ccess_token=REDACTED#page=2")
+                if status == 200:
+                    self.assertEqual((base / "file.pdf").read_bytes(), response.content)
+                else:
+                    self.assertEqual(result["status"], "failed")
+
     def test_html_empty_and_partial_response_not_staged_as_pdf(self):
         for response in [self.response(b"<html>Access denied</html>"), self.response(b""), self.response(status=206),
                          self.response(status=403), self.response(status=500)]:
@@ -401,6 +422,16 @@ class CLITests(unittest.TestCase):
             self.assertEqual(status, 2)
             self.assertFalse((base / "file.pdf").exists())
             self.assertEqual(json.loads((base / "attempt.json").read_text())["status"], "failed")
+
+    def test_fetch_cli_masks_authorization_in_diagnostics(self):
+        error = OSError("error at https://example.org/?id=1&session_token=TEST_SECRET")
+        with patch.object(d, "stage_attachment", side_effect=error), redirect_stderr(io.StringIO()) as log:
+            with self.assertRaises(SystemExit) as stopped:
+                d.main(["fetch-file", "--url", "https://example.org/a", "--output", "file.pdf",
+                        "--record", "attempt.json", "--expected-format", "pdf"])
+            self.assertEqual(stopped.exception.code, 2)
+            self.assertIn("id=1&session_token=REDACTED", log.getvalue())
+            self.assertNotIn("TEST_SECRET", log.getvalue())
 
     def test_import_is_inert(self):
         with patch.object(capture, "http_capture", side_effect=AssertionError("network")), \

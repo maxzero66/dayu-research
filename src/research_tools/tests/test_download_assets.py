@@ -231,15 +231,26 @@ class CollectionTests(unittest.TestCase):
 
     def test_missing_hasmore_and_http_failure_are_not_empty_success(self):
         for i, response in enumerate([Response({'announcements': []}), Response({'error': 'denied'}, 403)]):
+            response.url += '?page=1&session_token=REDIRECT_SECRET'
             r = collect_cninfo(self.query, 1, self.root/str(i), max_pages=3, fetch=lambda _: response)
             self.assertEqual(r['status'], 'failed'); self.assertTrue(response.closed)
-            self.assertTrue((self.root/str(i)/'page-00001.receipt.json').is_file())
+            for name in ('page-00001.receipt.json', 'report.json'):
+                self.assertNotIn('REDIRECT_SECRET', (self.root/str(i)/name).read_text())
+            self.assertTrue(r['attempts'][0]['final_url'].endswith('?page=1&session_token=REDACTED'))
 
     def test_max_pages_keeps_incomplete_status(self):
         response = Response({'announcements': [self.row('a')], 'hasMore': True, 'totalAnnouncement': 5})
         r = collect_cninfo(self.query, 1, self.root/'limit', max_pages=1, fetch=lambda _:response)
         self.assertEqual(r['status'], 'incomplete')
         self.assertIn('terminal_page_not_supplied', [d['code'] for d in r['diagnosis']['diagnostics']])
+
+    def test_failure_diagnostics_mask_session_urls(self):
+        def fail(target):
+            raise OSError('timeout https://example.invalid/?event=1&session_token=TEST_SECRET on redirect')
+        result = collect_cninfo(self.query, 1, self.root / 'failure', max_pages=1, fetch=fail)
+        self.assertEqual(result['failure']['message'],
+                         'timeout https://example.invalid/?event=1&session_token=REDACTED on redirect')
+        self.assertNotIn('TEST_SECRET', (self.root / 'failure/report.json').read_text())
 
     def test_many_pages_are_not_repeatedly_reparsed_as_history(self):
         from src.research_tools import disclosure_fetch as fetcher

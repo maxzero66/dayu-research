@@ -23,7 +23,7 @@ def parse_timestamp(value):
 
 
 def update_plan(path, changes, now):
-    """Each change is {id, before, after}; null means absent/deleted.
+    """Each change is {id, before, after}; a re-entry also cites exit_version.
 
     Only touched IDs are compared, so independent edits can commit together.
     Changed touched items must be reviewed again, never blindly overwritten.
@@ -33,8 +33,12 @@ def update_plan(path, changes, now):
         raise ValueError('须提供非空条目变更')
     seen = set()
     for change in changes:
-        if not isinstance(change, dict) or set(change) != {'id', 'before', 'after'}:
+        if not isinstance(change, dict) or set(change) - {'exit_version'} != {'id', 'before', 'after'}:
             raise ValueError('变更须含 id、before、after')
+        if 'exit_version' in change:
+            version = change['exit_version']
+            if change['before'] is not None or type(version) is not int or version < 1:
+                raise ValueError('仅重新准入可指定正整数退出序号')
         identity = change['id']
         if not isinstance(identity, str) or not identity or identity in seen:
             raise ValueError('变更 ID 无效或重复')
@@ -53,6 +57,7 @@ def update_plan(path, changes, now):
         else:
             current = {'updated_at': now, 'items': []}
         items = {item['id']: item for item in current['items']}
+        exits = current.get('exit_versions', {})
         changed = False
         for change in changes:
             identity, before, after = (change[k] for k in ('id', 'before', 'after'))
@@ -61,14 +66,19 @@ def update_plan(path, changes, now):
                 continue  # An already-applied identical change is idempotent.
             if actual != before:
                 raise ValueError('条目已变化，须重新核对本条：' + identity)
+            if before is None and change.get('exit_version') != exits.get(identity):
+                raise ValueError('须核对本条最近退出及重新准入依据：' + identity)
             if after is not None and after.get('status') == '已完成':
                 raise ValueError('已完成仅供兼容历史记录，核实完成并留存依据后请移除条目：' + identity)
             changed = True
             if after is None:
                 items.pop(identity)
+                exits[identity] = exits.get(identity, 0) + 1
             else:
                 items[identity] = copy.deepcopy(after)
         result = {**current, 'items': list(items.values())}
+        if exits:
+            result['exit_versions'] = exits
         if changed:
             result['updated_at'] = max(when, parse_timestamp(current['updated_at'])).isoformat()
         errors = validation.validate_plan(result)

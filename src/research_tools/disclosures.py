@@ -330,7 +330,7 @@ def stage_attachment(*, url: str, output: str | Path, record_path: str | Path,
     for path in (output, record_path):
         if os.path.lexists(path):
             raise FileExistsError(f"Output already exists: {path}")
-    result = {"trial_status": TRIAL_STATUS, "requested_url": url,
+    result = {"trial_status": TRIAL_STATUS, "requested_url": capture.receipt_url(url),
               "started_at": datetime.now(timezone.utc).isoformat(), "retrieved_at": None,
               "expected_format": expected_format, "review_status": "unreviewed",
               "status": "failed", "artifact": None}
@@ -339,7 +339,7 @@ def stage_attachment(*, url: str, output: str | Path, record_path: str | Path,
         response = capture.http_capture({"url": url, "method": "GET"})
         content = response.content
         result["retrieved_at"] = datetime.now(timezone.utc).isoformat()
-        result.update(http_status=response.status_code, final_url=response.url,
+        result.update(http_status=response.status_code, final_url=capture.receipt_url(response.url),
                       content_type=response.headers.get("Content-Type"))
         if response.status_code != 200:
             result["failure"] = "full_response_http_200_required"
@@ -433,7 +433,11 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(identity, ensure_ascii=False))
         return 0
     except (ValueError, OSError) as exc:
-        parser.exit(2, f"{type(exc).__name__}: {exc}\n")
+        message = str(exc)
+        if args.command == "fetch-file":
+            from .capture import receipt_url
+            message = receipt_url(message)
+        parser.exit(2, f"{type(exc).__name__}: {message}\n")
 
 
 if __name__ == "__main__":

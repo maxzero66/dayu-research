@@ -45,6 +45,8 @@
 
 同一核查目录串行使用。目录下的 `originals/` 保存取得的响应、提取文本与链接，`access.json` 记录尝试及文件哈希。同目录接续跳过已尝试的同名同参数目标，复用前按记录重核原件和哈希。变更目标或在条件改变后重试时用新名称或新目录，保留原证据。逐项检查 `blocker`、`attempts` 和 `access_ok`，再核实来源和内容，禁止用命令退出码推定资料已披露。
 
+采集、附件暂存和分页回执中的 URL 用 `REDACTED` 隐去已知会话令牌、访问密钥和签名字段的值。普通查询参数和响应原件保持原样。采集账本对隐去参数的请求地址另存 SHA-256 供接续比对。遇平台专用鉴权字段时，按[来源清单规则](../../handbook/财报下载.md#六-来源清单的必备字段)核对后再留证。
+
 在 Python 中使用 `from src.research_tools import capture`。`capture.http_capture(target)` 每条请求链独立建会话。同一明确授权批次可用 `with capture.HTTPCaptureBatch() as batch: batch.capture(target)` 顺序复用连接，退出时关闭。禁止跨任务或账号共享会话。复用不改变并发、访问节奏或逐跳检查。
 
 仅补查已核准的动态页面时，在获准环境对所选 GET 页面调用 `await capture.browser_capture(directory, url, headless=True, pool=pool)`，另存本次结果。批内共用 `pool = capture.BrowserPool()`，在 `finally` 中执行 `await pool.close()`。
