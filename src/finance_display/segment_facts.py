@@ -4,6 +4,28 @@ from . import configuration as config
 ROLES = ('revenue', 'gross_profit', 'operating_profit', 'group_net_income', 'parent_net_income')
 
 
+def catalog(mapping):
+    """Group stable metric IDs by the declared segment scope and layer."""
+    segments, partners = {}, {}
+    bindings, metrics = mapping['bindings'], mapping['metrics']
+    for fact in mapping.get('segment_scopes', {}).values():
+        for role, ref in fact['segment'].items():
+            mid = bindings[ref['binding_id']]['metric']
+            scope = metrics[mid]['scope']
+            segments.setdefault(scope, {}).setdefault(role, set()).add(mid)
+            for suffix, den in (('_margin', fact['segment'].get('revenue')),
+                                ('_share', fact['company'].get(role))):
+                if den:
+                    partners.setdefault(mid + suffix, set()).add(bindings[den['binding_id']]['metric'])
+    # Older mappings may have disclosed amounts without any ratio pairing.
+    assigned = {mid for roles in segments.values() for ids in roles.values() for mid in ids}
+    for mid, metric in metrics.items():
+        role, sep, name = mid.partition('__segment_')
+        if sep and name and mid not in assigned and role in (*ROLES, 'net_income'):
+            segments.setdefault(metric['scope'], {}).setdefault(role, set()).add(mid)
+    return segments, partners
+
+
 def validate_mapping(mapping):
     claimed=set()
     for sid, fact in mapping.get('segment_scopes', {}).items():

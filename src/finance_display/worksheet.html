@@ -42,6 +42,7 @@
  const limitCache=new Map();
  function limits(ref,seen=new Set()){if(limitCache.has(ref))return limitCache.get(ref);if(seen.has(ref)||!data.cells[ref])return [];seen.add(ref);const c=data.cells[ref],out=[];
   if(c.detail)out.push(c.detail);if(c.qualification?.state!=='comparable'&&c.qualification?.basis)out.push(c.qualification.basis);
+  out.push(...(c.qualification?.limits||[]));
   for(const n of c.notes||[]){const e=data.evidence[n];if(['reading_limitation','fact_gap'].includes(e?.kind))out.push(e.text||e.detail||e.basis||'')}
   for(const op of c.calculation?.operands||[]){const id=typeof op==='string'?op:op.reference;if(id&&data.cells[id]?.has_limitations)out.push(...limits(id,seen))}
   const unique=[...new Set(out)];limitCache.set(ref,unique);return unique;

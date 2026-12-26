@@ -21,6 +21,6 @@
 
 正式发布集合及配置引用仍完整核验。数值读取、Normalize 与计算按所需范围及已声明的组成、期间、现金依赖展开；期间恢复、可比性、Normalized 税率及未知处理复用既有内核。不能以结构校验替代逐公司财务审核。
 
-输出仍是 `finance_display_current_v2`，精简行归入“指定指标”。`request.selection` 固定本次请求，`selected_period_ends` 固定本次流量输出日期，`coverage` 枚举全部实际输出槽（指标／版本／视图／列日期）。每槽必须有具名值或具名缺因。读者按这些键取值，不依赖数组行号。金额、币种、真实期间、来源与限制从所引 Cell 读取；显示倍率不改变原数值。
+输出仍是 `finance_display_current_v2`，精简行归入“指定指标”。`request.selection` 固定本次请求，`selected_period_ends` 固定本次流量输出日期，`coverage` 枚举全部实际输出槽（指标／版本／视图／列日期）。承接完整展示时，原表非原列的当期投影按下述 current 契约另列 `variant`。每槽必须有具名值或具名缺因。读者按这些键取值，不依赖数组行号。金额、币种、真实期间、来源与限制从所引 Cell 读取；显示倍率不改变原数值。
 
 首次精简结果可经真实审核保存为唯一 current。同身份增补在交审前保留原覆盖，保存端再次检查；身份变化或共享结果冲突时拒绝自动承接；已有精简覆盖可通过 `--rebuild-current` 全部重新计算及审核，仍绑定原 current SHA。完整范围与更新规则见 [current 契约](../../../src/finance_display/CURRENT.md#精简范围与增补)。

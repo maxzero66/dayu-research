@@ -40,10 +40,13 @@ def inspect(g,table,series):
         cell=table.cells[ref]
         if cell.get('sources'):
             q=[]
+            conversions = {note['record_id']: note['factor'] for key in cell.get('notes', [])
+                           if (note := table.evidence[key]).get('kind') == 'scale_conversion'}
             for e in cell['sources']:
                 source=table.evidence[e];raw=source.get('raw',{});context=source.get('context',{})
-                if raw.get('kind')=='decimal' and context.get('scale') is not None:
-                    q.append(Decimal(10)**Decimal(raw['decimal']).as_tuple().exponent*Decimal(context['scale']))
+                scale = conversions.get(source.get('record_id'), context.get('scale'))
+                if raw.get('kind')=='decimal' and scale is not None:
+                    q.append(Decimal(10)**Decimal(raw['decimal']).as_tuple().exponent*Decimal(scale))
             if q:return max(q)
         c=cell.get('calculation') or {};ops=c.get('operands',[])
         ids=[o if isinstance(o,str) else o.get('reference') for o in ops]
@@ -62,10 +65,14 @@ def inspect(g,table,series):
             evidence=[table.evidence[x] for x in cell['sources']]
             check(any(x.get('record_id')==record['id'] and x.get('source_id')==source['id'] for x in evidence),'source_identity',bid)
             if raw['kind']=='decimal' and cell['value'] is not None:
-                expected=Decimal(raw['decimal'])*Decimal(context['scale'])
+                selected=next(c for c in b['candidates'] if c['record_id']==record['id'])
+                conversion = selected['metadata'].get('scale_conversion')
+                if conversion:
+                    receipt = dict(kind='scale_conversion', record_id=record['id'], **conversion)
+                    check(any(table.evidence[key] == receipt for key in cell['notes']), 'scale_conversion', bid)
+                expected=Decimal(raw['decimal'])*Decimal(conversion['factor'] if conversion else context['scale'])
                 if str(context['unit']).strip().casefold() in ('%','％','percent','percentage','百分比'):expected/=100
                 if bid in g.growth_bindings:
-                    selected=next(c for c in b['candidates'] if c['record_id']==record['id'])
                     sign=selected['metadata']['issuer_yoy']['sign']
                     check(sign=='signed' or expected>=0,'growth_magnitude',bid)
                     if sign=='decrease':expected=-expected

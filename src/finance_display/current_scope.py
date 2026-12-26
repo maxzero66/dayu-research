@@ -1,8 +1,26 @@
 """Coverage-preserving selected updates before review, using the existing current/CAS."""
 from copy import deepcopy
-from .selected_rows import slots, coverage
+from .selected_rows import PAGE, slots, coverage
 from .selection import validate as validate_request
 from .reader import shares
+
+
+def validate_selected_dates(value):
+    """The same output-date checks apply to a full rebuild's additional rows."""
+    for row in value['pages'].get(PAGE, []):
+        for view, refs in row['values'].items():
+            if view == 'point' and set(refs) != {value['cutoff']}:
+                raise ValueError('时点输出列须为本次截止日')
+            for end, ref in refs.items():
+                period = value['cells'][ref]['period']
+                if view == 'point':
+                    instant = period.get('instant', period.get('end'))
+                    if period.get('start') or not instant:
+                        raise ValueError('时点结果不能使用期间分母')
+                    if shares.public_day(instant, value['request']['timezone']).isoformat() > value['cutoff']:
+                        raise ValueError('时点结果晚于截止')
+                elif period.get('end') != end:
+                    raise ValueError('输出日期与实际计算期间不符')
 
 
 def validate_selected(value):
@@ -12,10 +30,14 @@ def validate_selected(value):
         raise ValueError('精简结果须明确完整展示覆盖状态')
     if 'rebuild_current' in request and type(request['rebuild_current']) is not bool:
         raise ValueError('重建标记须为布尔值')
-    actual = slots(value['pages'])
+    actual = slots({PAGE: value['pages'].get(PAGE, [])})
     listed = request.get('coverage')
     if listed != coverage(value['pages']):
-        raise ValueError('精简结果覆盖清单与实际输出槽不一致')
+        # Older reviewed v2 files omitted the variant where their original
+        # four-field keys were already unambiguous. Keep that check on read.
+        if not (isinstance(value.get('financial_review'), dict) and request['full_display']
+                and listed == coverage(value['pages'], statement_variants=False)):
+            raise ValueError('精简结果覆盖清单与实际输出槽不一致')
     dates = request.get('selected_period_ends')
     if not isinstance(dates, list) or len(dates) != len(set(dates)):
         raise ValueError('缺少精简请求的真实输出日期')
@@ -28,15 +50,7 @@ def validate_selected(value):
                 key = item['metric'], item['version'], view, end
                 if key not in actual:
                     raise ValueError('遗漏请求输出：' + str(key))
-                cell = value['cells'][actual[key]]
-                period = cell['period']
-                if view == 'point':
-                    if period.get('start') or not period.get('instant', period.get('end')):
-                        raise ValueError('时点结果不能使用期间分母')
-                    if shares.public_day(period.get('instant', period.get('end')), request['timezone']).isoformat() > value['cutoff']:
-                        raise ValueError('时点结果晚于截止')
-                elif period.get('end') != end:
-                    raise ValueError('输出日期与实际计算期间不符')
+    validate_selected_dates(value)
     return value
 
 

@@ -53,6 +53,10 @@
           "mapping": {
             "$ref": "urn:investment-research:finance-display-config:1.0.0:common#/$defs/mapping_ref"
           },
+          "target_period_timezone": {
+            "type": "string",
+            "pattern": "\\S"
+          },
           "state": {
             "enum": [
               "ready",

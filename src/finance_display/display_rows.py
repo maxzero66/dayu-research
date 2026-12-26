@@ -114,9 +114,12 @@ def build(g,table,series,first,last):
     # company has no direct binding; keep those conditions in its catalogue.
     found={metrics[mid]['definition_id'] for mid in capital}
     capital.extend(sorted(CAPITAL-found))
-    segment=[mid for mid in metrics if '__segment_' in mid]
+    from .segment_facts import catalog as segment_catalog
+    segments,partners=segment_catalog(mapping)
+    segment={mid for roles in segments.values() for ids in roles.values() for mid in ids}
+    denominators={mid for ids in partners.values() for mid in ids}
     window_refs={}
-    modes,periods,period_scope=expand(table,series,mapping,first,last,set(CORE)|{'cogs','tax_expense'}|set(capital)|set(segment)|({g.company_fcf} if g.company_fcf else set()),g.normal,g.cash_comparisons,calendar=g.calendar,window_refs=window_refs)
+    modes,periods,period_scope=expand(table,series,mapping,first,last,set(CORE)|{'cogs','tax_expense'}|set(capital)|segment|denominators|({g.company_fcf} if g.company_fcf else set()),g.normal,g.cash_comparisons,calendar=g.calendar,window_refs=window_refs)
     def title(mid):return metrics[mid]['label'] if mid in CAPITAL and mid in metrics else LABELS.get(mid,metrics.get(mid,{}).get('label',mid))
     def row(page,mid,version,values,label=None,unit=None):
         native=metrics.get(mid,{})
@@ -202,7 +205,7 @@ def build(g,table,series,first,last):
                           for fact in mapping.get('period_comparability',{}).values() if fact.get('reported_growth_binding'))
     for mid,m in metrics.items():
         if m['definition_id']=='wc_cash_flow':row(PAGES[3],mid,'reported',{'period':native_values(mid,'reported')})
-        if mid.startswith('company.') and mid!=g.company_fcf and mid not in detail_metrics:
+        if mid.startswith('company.') and mid!=g.company_fcf and mid not in detail_metrics and mid not in segment:
             row(PAGES[4],mid,'reported',{'period':native_values(mid,'reported')})
     # Native statements have their own real duration/instant columns. A FY row
     # never occupies a quarterly slot, and original signed Raw is used directly.
@@ -272,7 +275,7 @@ def build(g,table,series,first,last):
             item['values']['period']=primary
     segment_pairs={}
     for (metric,version,_,_,_),ref in series.items():
-        if version!='reported' or '__segment_' not in metric:continue
+        if version!='reported' or metric not in partners:continue
         cell=table.cells[ref]
         if cell.get('formula')=='ratio' and cell.get('qualification'):
             segment_pairs[metric,*cell['calculation']['operands']]=cell['qualification']
@@ -281,21 +284,24 @@ def build(g,table,series,first,last):
         cell=table.cells[ref]
         return cell['calculation']['operands'] if cell.get('formula')=='sum' else [ref]
 
-    segment_order=sorted({m.split('__segment_',1)[1] for m in segment})
-    for name in segment_order:
-        rev='revenue__segment_'+name
-        income=[role for role in ('group_net_income','parent_net_income') if role+'__segment_'+name in metrics]
-        for layer in ('revenue','gross_profit','operating_profit',*(income or ['net_income'])):
-            mid=layer+'__segment_'+name
-            if mid not in metrics:
+    for scope,roles in sorted(segments.items()):
+        # Retain old pending-row IDs when a segment already used that convention.
+        legacy={mid.split('__segment_',1)[1] for ids in roles.values() for mid in ids if '__segment_' in mid}
+        name=next(iter(legacy)) if len(legacy)==1 else scope
+        income=[role for role in ('group_net_income','parent_net_income','net_income') if role in roles]
+        layers=('revenue','gross_profit','operating_profit',*(income or ['net_income']))
+        for layer,mid in ((layer,mid) for layer in layers for mid in sorted(roles.get(layer,())) or [None]):
+            if mid is None:
                 if layer not in ('operating_profit','net_income'):continue
+                mid=layer+'__segment_'+name
                 vals={}
                 for p in periods:
                     key='segment-layer-pending|'+mid+'|'+p['end']
                     observed=[series.get((obj,'reported',p['start'],p['end'],variant))
-                              for obj in (rev,'gross_profit__segment_'+name) for variant in ('original','restated_disclosure')]
+                              for role in ('revenue','gross_profit') for obj in sorted(roles.get(role,()))
+                              for variant in ('original','restated_disclosure')]
                     observed=[r for r in observed if r]
-                    segment_name=metrics[rev]['scope'] if rev in metrics else name
+                    segment_name=scope
                     layer_name='运营利润' if layer=='operating_profit' else '净利润'
                     detail=(f'{segment_name}在该季度已映射收入或毛利；分部{layer_name}的原表归属尚未核定。' if observed else
                             f'本季尚无{segment_name}独立单季收入或毛利的映射，分部{layer_name}的列报层级仍待核。')
@@ -304,7 +310,7 @@ def build(g,table,series,first,last):
                 row(PAGES[8],mid,'reported',{'period':vals},label=name+(' · 运营利润（适用性待核）' if layer=='operating_profit' else ' · 净利润（适用性待核）'))
                 continue
             row(PAGES[8],mid,'reported',modes[mid,'reported'])
-            for suffix,label,denominator in ([('_margin','利润率',rev)] if layer!='revenue' else [])+[('_share','占集团比重',layer)]:
+            for suffix,label in ([('_margin','利润率')] if layer!='revenue' else [])+[('_share','占集团比重')]:
                 values={'period':{},'ltm':{}}
                 # Bind a window only to the exact pairs used by its two sums.
                 for mode in values:
@@ -312,16 +318,23 @@ def build(g,table,series,first,last):
                         direct=native_values(mid+suffix,'reported').get(p['end']) if mode=='period' else None
                         if direct:values[mode][p['end']]=direct;continue
                         a=modes[mid,'reported'][mode][p['end']]
-                        den=modes.get((denominator,'reported'),{}).get(mode,{}).get(p['end'])
-                        if not den:continue
-                        left,right=members(a),members(den)
-                        pairs=list(zip(left,right))
-                        matches=[segment_pairs[mid+suffix,*pair] for pair in pairs if (mid+suffix,*pair) in segment_pairs]
-                        qualified=(len(left)==len(right)==len(matches)>0 and all(q['state']=='comparable' for q in matches))
+                        ref='segment-rate|'+mid+suffix+'|'+mode+'|'+p['end']
+                        pairs=[]
+                        left=members(a)
+                        for denominator in sorted(partners.get(mid+suffix,())):
+                            den=modes[denominator,'reported'][mode][p['end']]
+                            right=members(den)
+                            matches=[segment_pairs.get((mid+suffix,x,y)) for x,y in zip(left,right)]
+                            if len(left)==len(right)>0 and all(matches):pairs.append((den,matches))
+                        if len(pairs)!=1:
+                            values[mode][p['end']]=table.missing(ref,table.cells[a]['period'],'scope_pending',
+                                '本期或窗口未取得唯一已核的分部比率配对。',unit='ratio',refs=[a])
+                            continue
+                        den,matches=pairs[0]
+                        qualified=all(q['state']=='comparable' for q in matches)
                         qual=dict(state='comparable' if qualified else 'pending',
                                   basis='逐期核对分部与集团及层级。' if qualified else '本期或窗口实际选列的分部范围尚未逐项核定。',
                                   limits=list(dict.fromkeys(x for q in matches for x in q.get('limits',[]))))
-                        ref='segment-rate|'+mid+suffix+'|'+mode+'|'+p['end']
                         table.formula(ref,'ratio',[a,den],period=table.cells[a]['period'],qualification=qual)
                         values[mode][p['end']]=ref
                 row(PAGES[8],mid+suffix,'reported',values,label=title(mid)+' · '+label,unit='ratio')

@@ -25,7 +25,7 @@ class PerShareNormalizeTests(unittest.TestCase):
         r.notes_errors = []
         r.notes = dict(notes=[dict(id='split_note', record_ids=[rid], source_ids=[], share_basis=basis)])
         r.normalize_subject = 'TEST'
-        self.amount = dict(unit='USD/shares', currency='USD', scale='0.01', value='6')
+        self.amount = dict(unit='USD/shares', currency='USD', scale='1', value='0.06', origin='source')
         self.adjustment = dict(id=aid, target_record_id=rid, period=dict(self.period, basis='single_quarter'),
                                item='Special item', adjust=True, fact_status='gap', amount=self.amount,
                                direction='add', sources=[dict(source_id=sid)], note='Direct EPS component',
@@ -48,6 +48,7 @@ class PerShareNormalizeTests(unittest.TestCase):
         self.assertEqual(Decimal(decision['applied_delta']), Decimal('0.06'))
 
     def test_split_is_applied_to_base_and_delta_once(self):
+        self.amount['unit'] = self.context['unit'] = 'USD per share'
         self.request['share_basis'] = 'unified'
         self.adjustment['direction'] = 'subtract'
         cell = self.read()
@@ -61,6 +62,13 @@ class PerShareNormalizeTests(unittest.TestCase):
     def test_mixed_units_or_currencies_are_rejected(self):
         with self.assertRaises(ValueError):
             self.read('money')
+        self.amount['unit'] = self.context['unit'] = 'USD per share'
+        with self.assertRaises(ValueError):
+            self.read('money')
+        self.amount['unit'] = 'EUR per share'
+        with self.assertRaises(ValueError):
+            self.read()
+        self.amount['unit'] = 'USD per share'
         self.amount['currency'] = 'EUR'
         with self.assertRaises(ValueError):
             self.read()

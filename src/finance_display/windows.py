@@ -57,11 +57,10 @@ def qualification(groups,members):
                 evidence_groups=[k for k,_ in selected],limits=[s for _,f in selected for s in f['limits']])
 
 
-def recover_expenses(table,series,mapping,normal,calendar=None):
-    """DR-02: recover an actual additive fiscal slot from an explicitly qualified partition."""
+def recovery_partitions(mapping, calendar):
+    """Share the same unambiguous DR-02 partitions between planning and calculation."""
     from .reported_period_facts import _partition
     from collections import defaultdict
-    by_binding={t['mapping']['binding_id']:tid for tid,t in normal['targets'].items()}
     groups=same_object_groups(mapping)
     direct={(b['metric'],b['variant'],b['period'].get('start'),b['period'].get('end')) for b in mapping['bindings'].values()}
     candidates=defaultdict(list)
@@ -82,7 +81,14 @@ def recover_expenses(table,series,mapping,normal,calendar=None):
             if ordered:candidates[mid,variant,target['start'],target['end']].append((gid,f,ordered,target))
     for (mid,variant,start,end),options in candidates.items():
         if len(options)!=1 or (mid,variant,start,end) in direct:continue
-        gid,f,bids,target=options[0]
+        yield mid,variant,options[0]
+
+
+def recover_expenses(table,series,mapping,normal,calendar=None):
+    """DR-02: recover an actual additive fiscal slot from an explicitly qualified partition."""
+    by_binding={t['mapping']['binding_id']:tid for tid,t in normal['targets'].items()}
+    for mid,variant,(gid,f,bids,target) in recovery_partitions(mapping,calendar):
+        start,end=target['start'],target['end']
         bindings=[mapping['bindings'][bid] for bid in bids]
         for version in ('reported','normalized'):
             dest=(mid,version,start,end,variant)

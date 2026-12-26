@@ -81,6 +81,8 @@ class Generation:
             kind=('shares' if m['unit']=='shares' else 'stock') if 'instant' in p else ('per_share' if m['unit']=='per_share' else 'number' if m['kind'] in ('weighted_average','observation','text') else m['kind'])
             identity={k:m[k] for k in ('definition_id','scope','attribution','measurement')};identity['variant']=b['variant']
             binding=dict(record_id=rid,comparability=config.encoded(identity).decode().strip(),selection_basis=b['basis'],locator=candidate['metadata']['locator'],scope_basis=m['scope'])
+            if 'scale_conversion' in candidate['metadata']:
+                binding['scale_conversion']=candidate['metadata']['scale_conversion']
             if m['unit'] in ('shares','per_share'):binding['share_basis']='original'
             args=dict(binding=binding,expected=expected,unit=m['unit'],currency=m['currency'],kind=kind)
             if bid in self.growth_bindings:
@@ -115,7 +117,7 @@ class Generation:
                     self.cells[original.reference]=original
                 self.own[tid]=original
                 continue
-            spec=dict(coverage='complete',basis=t['basis'],target_period_timezone=self.normal['timezone'],
+            spec=dict(coverage='complete',basis=t['basis'],target_period_timezone=t.get('target_period_timezone',self.normal['timezone']),
                 adjustments=[{k:j[k] for k in ('id','effect_key') if k in j} for j in t['judgments'] if j['use']=='selected'],
                 omitted={j['id']:j['basis'] for j in t['judgments'] if j['use']=='omitted'})
             record=self.reader.records[self.mapping['bindings'][bid]['selected_record_id']][0]
@@ -163,10 +165,8 @@ def main(argv=None):
     p.add_argument('--company-fcf', help='公司自报实际自由现金流的已映射指标 ID')
     p.add_argument('--deferred-revenue', help='递延收入与经营现金流观察使用的已映射余额 ID')
     p.add_argument('--request',type=Path,help='明确指标、版本及视图的精简计算请求JSON；省略时保持完整展示')
-    p.add_argument('--rebuild-current',action='store_true',help='配合request完整重算已有精简覆盖，不承接旧数值；仍须新审核')
+    p.add_argument('--rebuild-current',action='store_true',help='重算已有覆盖；与--request合用重建精简结果，单独使用重建完整展示及已增补的指定指标')
     p.add_argument('--verify-only',action='store_true');p.add_argument('--draft',type=Path);a=p.parse_args(argv)
-    if a.rebuild_current and not a.request:
-        p.error('--rebuild-current须配合--request')
     from .current import guard_outputs
     guard_outputs([a.review,a.draft],a.request,a.project)
     request=config.loads(a.request.read_bytes()) if a.request else None
@@ -176,6 +176,16 @@ def main(argv=None):
     if a.rebuild_current and g.basis_current_sha256 is None:
         raise ValueError('无已有current，不需要重建标记')
     selection=g.selection
+    full_baseline = None
+    if a.rebuild_current and selection is None:
+        from .current_scope import rebuild_baseline
+        path = g.project/'data/_derived/finance_display'/g.company/'current.json'
+        full_baseline = rebuild_baseline(path, g.basis_current_sha256)
+        previous_request = full_baseline['request']
+        if (full_baseline['company'] != g.company or not isinstance(full_baseline.get('financial_review'), dict)
+                or not previous_request.get('full_display', 'selection' not in previous_request)):
+            raise ValueError('完整重建须对应同公司的已有已审完整展示')
+        g.review['rebuilt_current_sha256'] = g.basis_current_sha256
     if a.request:
         from .selection import input_scope
         if a.company_fcf or a.deferred_revenue:
@@ -214,6 +224,11 @@ def main(argv=None):
             from .display_rows import build as catalog
             pages,periods,native,modes=catalog(g,table,series,a.first,a.last)
             periods_by_mode={'period':periods,'ltm':periods,'yoy':periods,'ltm_yoy':periods,'native':native}
+            if full_baseline is not None:
+                from .selected_rows import rebuild_extras
+                extra_pages, columns = rebuild_extras(g, table, series, full_baseline)
+                pages.update(extra_pages)
+                periods_by_mode.update(columns)
         else:
             from .selected_rows import build as catalog
             pages,periods,periods_by_mode=catalog(g,table,series,selection)
@@ -238,6 +253,10 @@ def main(argv=None):
                 periods_by_mode=periods_by_mode,
                 series=[dict(metric=k[0],version=k[1],start=k[2],end=k[3],variant=k[4],reference=v) for k,v in series.items()],
                 composition_conditions=g.composition.outputs,cash_conditions=g.cash)
+            if full_baseline is not None:
+                from .current_scope import assert_coverage
+                payload['request'].update(rebuild_current=True, full_display=True)
+                assert_coverage(full_baseline, payload)
             if selection is not None:
                 from .selected_rows import coverage
                 payload['request'].update(selection=selection,full_display=False,coverage=coverage(pages),

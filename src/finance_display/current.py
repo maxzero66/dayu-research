@@ -48,6 +48,9 @@ def validate(value):
             if not request.get('modules') or set(request['modules'])!=set(value['pages']):
                 raise ValueError('请求模块与结果不同')
             return value
+    elif request.get('rebuild_current'):
+        from .current_scope import validate_selected_dates
+        validate_selected_dates(value)
     from .display_rows import PAGES
     if request['frequency'] not in (2,4) or not value['periods']:
         raise ValueError('缺实际披露频率或期间')
@@ -184,7 +187,7 @@ def save(project,value,review,expected_current=None):
             observed=sha256(target.read_bytes()).hexdigest() if target.exists() else None
             if observed!=expected_current:raise ValueError('Current changed concurrently')
             if observed is None and value.get('request',{}).get('rebuild_current'):
-                raise ValueError('精简重建缺少已核已有current基线')
+                raise ValueError('重建缺少已核已有current基线')
             if observed is not None:
                 from .current_scope import assert_preserved, rebuild_baseline, assert_rebuilt, assert_coverage
                 if 'selection' not in value['request']:

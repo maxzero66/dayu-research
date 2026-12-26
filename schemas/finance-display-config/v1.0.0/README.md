@@ -20,6 +20,7 @@
 - period保存真实instant或start/end，另含kind。instant保留正式Raw的date或带时区date-time；start/end为date。不得截断timestamp重写来源时点。quarter/half带fiscal_year/slot，annual/ytd带fiscal_year；观察窗口可以独立标observation。不用来源报告年份替代财年；累计不改为季度。期间恢复不放映射。
 - 每个candidate引用source_id、record_id、`record_sha256=digest(正式Raw记录)`，保存选值依据和metadata：原label（正式记录为null则原样保留）、unit、scale、currency（未知保持null）、column_role、measure_role、locator、sign_meaning。可补statement/table/parent_label/column_label；无法核定时不虚构。原始金额不复制。metadata是核验对象，不允许借此改写Raw事实。原名为空时以已有父级、行列及定位说明实际对象，不补造原名；统一指标的label仍为明确非空名称。
 - column_role区分reported、company_adjusted、adjustment、component、context。measure_role独立记录该记录实际经济性质：reported_measure、company_adjusted_measure、adjustment_effect或context。直接披露的SBC损益费用可在adjustment列中仍是reported_measure，需以实际费用对象与范围为依据；不能只看列名推断金额性质。公共Reported对象只接受reported_measure；公司披露非GAAP本身可作为独立公司Raw指标，但不是项目Normalized。
+- 原数量级为文字或 null 且有已核换算依据时，在该候选的 `metadata.scale_conversion` 填写[正式读取接口](../../../src/finance_display/READING.md)的 `reported_scale`、`factor` 和 `basis`。原数量级须与 `scale` 一致，因子为正十进制字符串。选定后由公共读取换算一次，禁止覆盖数值型原数量级或按名称猜倍率。
 - `facts`保存必要对象、包含、股份、政策等事实正文；`note_ids`引用正式附注。`relations`可记录includes/component_of/alternative/restated_variant/same_object/different_object及明确binding_ids和依据；这是事实关系，不是加减公式。
 
 现金收付、现金流间接法调节项、权责损益及余额是不同经济对象：现金流中的折旧、SBC、公允价值或处置损益调节仍是公司直接Reported记录，不是项目Normalize应用；具体`column_role`按原列、`measure_role`按实际经济金额性质核定。含“公允价值／处置”字样不构成非现金调节资格，投资购入付款和处置收款仍按实际现金性质绑定。付款、总额收款与明确净额列报分别使用对应定义；不凭符号补造缺少的一端。通用类别中的不同投资工具、资产范围、归属和合列组成继续分开，定义注册不批准候选池的实际分组。同一记录分别承接公司资本付款汇总或具体PPE付款等用途时核包含／同对象关系，不重复计入；融资票据本金定义只用于已经核定的本金，混合结算未拆不能套用。
@@ -44,7 +45,9 @@
 - `layer/scope/basis`说明实际作用层级、范围及依据，`limitations`保留必要限制正文，`note_ids`引用正式附注。
 - `judgments`每项引用id、target_record_id、`judgment_sha256=digest(正式判断记录)`、use及basis。`use=selected/omitted/pending`表示选用关系，不复制正式adjust结论；selected中的正式retain仍是保留，不是金额调整。选用调整须有effect_key，同一目标不能重复选用同一经济影响。待择源目标可登记其真实候选的pending判断，不能声称已适用。
 
-timezone为明确的IANA时区；判断必须仍属于自身Raw、真实期间，不能换target_record_id移挂。对Raw timestamp，复用正式读取规则按该时区核定判断对应日，原timestamp保持不变。更换来源时，映射它实际承载的Raw，再核自身判断和层间关系；累计目标不改季度。正式partial/unavailable及retain_gap可保持关系就绪并引用原限制，程序不自动清除事实缺口，也不把未知当零。研究税率需要的Reported税费/PBT等可只在映射中出现，不强制为所有B输入建Normalize目标。
+`timezone` 为明确的 IANA 时区。带时刻的余额目标按该时区核定判断对应日。若该目标原审核采用其他时区，在目标的 `target_period_timezone` 填写原核定时区，在 `basis` 记录依据。只用于判断日期核对，原时间戳、请求时区及截止保持不变。
+
+判断必须仍属于自身Raw、真实期间，不能换target_record_id移挂。更换来源时，映射它实际承载的Raw，再核自身判断和层间关系；累计目标不改季度。正式partial/unavailable及retain_gap可保持关系就绪并引用原限制，程序不自动清除事实缺口，也不把未知当零。研究税率需要的Reported税费/PBT等可只在映射中出现，不强制为所有B输入建Normalize目标。
 
 `relationships`保存targets之间的includes、component_of、alternative、same_effect、period_correspondence或already_excluded事实关系，含实际state、scope及basis，适用时带effect_key。targets有序：includes/component_of以第一个为主体、第二个为客体，period_correspondence仅表示已核实际期间对应关系；均不赋系数或改变公式。关系两端保留各自正式目标/日期；跨层承接、恢复金额及去重实际应用由后续公共规则决定。关系引用必须闭合；未核目标不能形成ready关系。
 

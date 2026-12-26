@@ -2,6 +2,7 @@
 from __future__ import annotations
 import hashlib
 import importlib.util
+import re
 from schemas import publication
 from copy import deepcopy
 from datetime import date
@@ -26,16 +27,22 @@ normalize_validator = load_module('display_normalize', 'schemas/normalize/v0.2.0
 shares = load_module('display_shares', 'schemas/reading-notes/v0.1.0/share_basis.py')
 
 
+def _per_share_currency(unit):
+    match = re.fullmatch(r'([A-Za-z]{3})(?:\s*/\s*shares?|\s+per\s+share)', (unit or '').strip(), re.I)
+    return match[1].upper() if match else None
+
+
 def _adjustment_impact(cell, record, amount):
     """Scale a direct adjustment in the same share basis as its target."""
     if amount['currency'] != cell.currency or decimal(amount['scale']) <= 0:
         raise ValueError('调整币种/数量级与目标不符')
     impact = product(amount['value'], amount['scale'])
     raw_unit = record['context']['unit']
-    share_unit = f"{cell.currency}/shares"
-    if cell.unit == 'per_share' or share_unit in (raw_unit, amount['unit']):
-        if (cell.unit != 'per_share' or not cell.currency or raw_unit != share_unit
-                or amount['unit'] != share_unit):
+    raw_share = _per_share_currency(raw_unit)
+    adjustment_share = _per_share_currency(amount['unit'])
+    if cell.unit == 'per_share' or raw_share or adjustment_share:
+        if (cell.unit != 'per_share' or not cell.currency or raw_share != cell.currency
+                or adjustment_share != cell.currency):
             raise ValueError('每股调整与目标的币种及每股单位须一致')
         for note in cell.notes:
             if note.get('kind') == 'share_conversion':
@@ -274,7 +281,7 @@ class PublishedCompany:
                 return cell
             scale=decimal(conversion.get('factor'))
             scale_conversion = conversion
-            cell.notes.append({'kind':'scale_conversion',**conversion})
+            cell.notes.append({**conversion,'kind':'scale_conversion','record_id':rid})
         if scale <= 0:
             raise ValueError('数量级必须为正')
         value = decimal(record['value']['decimal'])
