@@ -129,6 +129,54 @@ class TaskTests(unittest.TestCase):
         review['companies']['test'].update(status='partial', gaps=['需核公开上界'])
         task.validate(run, meta, review)
 
+    def test_original_day_crosses_cutoff_in_another_zone(self):
+        run = self.init()
+        meta, review = read(run / 'run.json'), self.reviewed(run)
+        event = self.event(run)
+        event.update(date_precision='day', date_basis='时刻未知 America/New_York',
+                     published_at='2026-10-26T00:00:00-04:00')
+        event['sources'][0].update(published_raw='2026-10-26', retrieved_at='2026-10-27T10:00:00+08:00')
+        review['events'] = [event]
+        with self.assertRaisesRegex(ValueError, '公开上界'):
+            task.validate(run, meta, review)
+        event.update(public_by='2026-10-27T09:30:00+08:00', public_by_basis='存档')
+        write(run / 'workpapers/review.json', review)
+        with self.assertRaisesRegex(ValueError, '公开上界'):
+            task.finalize(run)
+        self.assertNotIn('runs', read(self.base / 'state.json'))
+        event['public_by'] = meta['cutoff']
+        task.validate(run, meta, review)
+        del event['public_by']
+        event['sources'][0]['retrieved_at'] = '2026-10-26T19:50:00-04:00'
+        task.validate(run, meta, review)
+
+    def test_closed_source_day_needs_no_same_day_retrieval(self):
+        run = self.init()
+        meta, review = read(run / 'run.json'), self.reviewed(run)
+        event = self.event(run)
+        event.update(date_precision='day', date_basis='时刻未知 UTC',
+                     published_at='2026-10-26T00:00:00+00:00')
+        event['sources'][0].update(published_raw='2026-10-26', retrieved_at='2026-10-27T10:00:00+08:00')
+        review['events'] = [event]
+        task.validate(run, meta, review)
+        event.update(public_by='2026-10-27T09:30:00+08:00', public_by_basis='存档')
+        with self.assertRaisesRegex(ValueError, '公开上界'):
+            task.validate(run, meta, review)
+
+    def test_source_day_uses_local_calendar_across_dst_fallback(self):
+        # At cutoff New York is still on Nov 1, although UTC-04 has rolled to Nov 2.
+        run = self.init('2026-11-02T12:30:00+08:00')
+        meta, review = read(run / 'run.json'), self.reviewed(run)
+        event = self.event(run)
+        event.update(date_precision='day', date_basis='时刻未知 America/New_York',
+                     date_timezone='America/New_York', published_at='2026-11-01T00:00:00-04:00')
+        event['sources'][0].update(published_raw='2026-11-01', retrieved_at='2026-11-01T23:45:00-05:00')
+        review['events'] = [event]
+        with self.assertRaisesRegex(ValueError, '公开上界'):
+            task.validate(run, meta, review)
+        event.update(public_by='2026-11-01T23:15:00-05:00', public_by_basis='存档')
+        task.validate(run, meta, review)
+
     def test_lost_or_mismatched_receipt_must_not_authorize_new_notification(self):
         run = self.init()
         self.reviewed(run)
@@ -1258,6 +1306,25 @@ class TaskTests(unittest.TestCase):
                           lambda: extract(run)):
             with self.assertRaisesRegex(ValueError, '已取消'):
                 operation()
+
+    def test_cancel_retains_disabled_status_for_next_enabled_window(self):
+        self.register('甲', 'NYSE TEST')
+        self.register('乙', 'NYSE OTHER')
+        history = dict(registry_name='甲', enabled=True, last_successful_coverage_end='2026-10-20T08:00:00+08:00',
+                       seen_event_ids=['early'])
+        state = self.base / 'state.json'
+        write(state, {'research': {'companies': {'test': history}}})
+        write(self.watchlist, {'disabled': ['甲']})
+        run = self.registered_init('2026-10-25T08:00:00+08:00')
+        write(self.watchlist, {'disabled': []})
+        cancellation = self.cancellation(run)
+        task.cancel(run, cancellation)
+        self.assertEqual(read(state)['research']['companies']['test'], dict(history, enabled=False))
+        resumed = self.registered_init()
+        self.assertEqual(read(resumed / 'run.json')['windows']['test']['start'], '2026-10-26T08:00:00+08:00')
+        before = sha(state)
+        task.cancel(run, cancellation)
+        self.assertEqual(sha(state), before)
 
     def test_cancel_interruption_is_recovered_by_same_request_or_next_cron_init(self):
         from datetime import timedelta

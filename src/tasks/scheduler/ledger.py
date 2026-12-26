@@ -410,7 +410,7 @@ def reconfigure(state, rules, now, reason, timezone=None, startup_tasks=None, fr
 
 
 def reserve(state, task, now, definition, parent_agent_path, run_root, run_id=None, task_context=None,
-            *, manual_ids=None, include_automatic=True):
+            *, manual_ids=None, include_automatic=True, child_scopes=None):
     """Reserve one task; persist the returned manifest and state before spawn."""
     stamp(now)
     task = task_path(task)
@@ -436,6 +436,10 @@ def reserve(state, task, now, definition, parent_agent_path, run_root, run_id=No
     else:
         manual = ready
     requests = ledger.get("manual_requests", {})
+    if child_scopes is None:
+        child_scopes = {}
+    if not isinstance(child_scopes, dict) or any(key not in manual for key in child_scopes):
+        raise ValueError("子端范围只能对应本轮选定的手动请求")
     if manual_ids is None and (len(manual) > 1 or running and (entry["pending"] or entry["pending_startup"])):
         if any(requests[i].get("scope") != "whole" for i in manual):
             raise ValueError("合并受限请求前须核对兼容性并指定 manual_ids")
@@ -469,10 +473,19 @@ def reserve(state, task, now, definition, parent_agent_path, run_root, run_id=No
                   for identity in coverage},
     }
     if manual:
-        manifest["manual_requests"] = [
-            {"request_id": identity, "requested_at": requests[identity]["requested_at"],
-             "scope": _scope(requests[identity].get("scope"))}
-            for identity in manual]
+        manifest["manual_requests"] = []
+        for identity in manual:
+            request = requests[identity]
+            scope = _scope(request.get("scope"))
+            if identity in child_scopes:
+                child_scope = _scope(child_scopes[identity])
+                if scope == "whole" or child_scope == "whole":
+                    raise ValueError("分离父端专属内容时不得改变整项授权")
+                # Keep the original text and the binding on the parent side only.
+                request["scope_binding_sha256"] = digest([scope, child_scope])
+                scope = child_scope
+            manifest["manual_requests"].append({
+                "request_id": identity, "requested_at": request["requested_at"], "scope": scope})
     if result.get("codex"):
         if not Path(result["codex"]).is_absolute():
             raise ValueError("Codex 路径必须是绝对路径")
@@ -727,6 +740,13 @@ def queue_completion(manifest, receipt):
         return record
 
 
+def _scope_matches(request, item):
+    original, dispatched = request.get("scope"), item.get("scope")
+    if "scope_binding_sha256" in request:
+        return request["scope_binding_sha256"] == digest([original, dispatched])
+    return original == dispatched
+
+
 def accept(state, receipt):
     """Only a validated finished round commits its own reserved coverage."""
     result = copy.deepcopy(state)
@@ -743,7 +763,7 @@ def accept(state, receipt):
         request = ledger.get("manual_requests", {}).get(item["request_id"])
         expected_status = "finished" if run["receipt_sha256"] is not None else "reserved"
         if (not request or request["task"] != manifest["task"] or request["run_id"] != manifest["run_id"]
-                or request.get("scope") != item.get("scope")
+                or not _scope_matches(request, item)
                 or request["requested_at"] != item["requested_at"] or request["status"] != expected_status):
             raise ValueError("回执与手动请求绑定或状态不符")
     if run["receipt_sha256"] is not None:

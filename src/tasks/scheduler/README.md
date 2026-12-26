@@ -33,7 +33,7 @@
 
 首次建账先按[调度协议](../../../handbook/schedudle.md)排除旧运行和未决副作用。仅在确属首次时，用下列 Python API 初始化，后续命令均读取已存在的状态。
 
-1. 准备 `thread_id`、`timezone`、带时区的 `started_at`、`status`、`rules`、`startup_tasks`。获准启动时用 `running`，各规则包含 task、expression、effective_at（同 started_at）、last_processed_trigger（null）。仅手动时用 `stopped` 和两份空列表，started_at 只供等待进程核对本次控制记录，不触发启动任务。
+1. 准备 `thread_id`、`timezone`、带时区的 `started_at`、`status`、`rules`、`startup_tasks` 和 `codex`。`initial["codex"]` 填[父端已核定的可执行文件绝对路径](../../../handbook/schedudle.md#四-任务配置与等待)，供新等待和 manifest 的 `parent_codex` 共用。获准启动时用 `running`，各规则包含 task、expression、effective_at（同 started_at）、last_processed_trigger（null）。仅手动时用 `stopped` 和两份空列表，started_at 只供等待进程核对本次控制记录，不触发启动任务。
 2. 调用 `state = ledger.migrate(initial, thread_id, fresh_start=initial["status"] == "running")`，以 `ledger.write_json(path, state, exclusive=True)` 发布。读回核对归属、启动身份及状态后再操作。已有状态或写入冲突时按原账本核对，禁止覆盖或重新启动。
 
 父端调用：
@@ -50,12 +50,12 @@
 | --- | --- | --- |
 | `migrate` | `fresh_start` 可选，默认 false | 原规则须具备生效时间和已处理水位；默认只加账本，保留全部旧字段，禁止重跑 startup。全新启动状态传 true，规则须尚未处理且生效于 started_at；已有交付声明但缺独立状态的旧 run 添加 unknown，保留已有字段和状态；重复迁移幂等 |
 | `observe` | `now` | 收集截至带时区 now 的新到期事项，保持已处理水位 |
-| `next-wake` | `now` | 运行中有active、pending、pending startup或可派发手动请求时，输出最近未来Cron与15分钟后核查时刻的较早者；无Cron而仍有这些业务时输出60秒后核查。业务全部返回且无待派发业务时只返回未来Cron，无Cron则null；未结父交付不单独产生等待。停止时仅为可派发手动请求或含手动请求且尚未返回的active run输出60秒核查，其余返回null。接口只计算唤醒，不写状态或产生业务触发 |
+| `next-wake` | `now`（[安排等待](../../../handbook/schedudle.md#四-任务配置与等待)时沿用本次 observe 的时刻） | 运行中有active、pending、pending startup或可派发手动请求时，输出最近未来Cron与15分钟后核查时刻的较早者；无Cron而仍有这些业务时输出60秒后核查。业务全部返回且无待派发业务时只返回未来Cron，无Cron则null；未结父交付不单独产生等待。停止时仅为可派发手动请求或含手动请求且尚未返回的active run输出60秒核查，其余返回null。接口只计算唤醒，不写状态或产生业务触发 |
 | `request-manual` | `task`、`request_id`、`now`、`scope` | 新请求归入 pending，运行中同时收集到期 Cron。仅旧待派请求补录缺失范围时附 `restore_evidence` 指向原授权 |
 | `check-manual` | `request_id`、`now`、布尔 `ready`、`basis` | 仅核定原范围能否执行。`false` 时保留请求，排除出预留与唤醒。恢复须有新依据，不能改变请求或解除停机暂停 |
 | `cancel-manual` | `request_id`、`now`、`reason` | 仅取消pending/paused请求并保留原因；重复取消幂等。已预留请求保留原run，按协议处理明确终止指令 |
 | `reconfigure` | `rules`、`now`、`reason`；`timezone`、`startup_tasks` 可选 | rules 是全部有效 `{task, expression}`；先收集旧规则到期，保留未变规则；按当前启用的 task/表达式/时区核对全部 pending，包括旧代 carried pending，失去授权的转 cancelled 并记录原因。新规则从 now 生效；配置维护时传完整 startup_tasks |
-| `reserve` | `task`、`now`、`definition_path`、`parent_agent_path`、`run_root`；可选 `run_id`、`task_context`、`manual_ids`、`include_automatic` | definition_path 须指向 task 对应的同一文件，按 task 路径读取定义快照。仅有合法pending或可派发手动请求的空闲task可预留；再次核对当前授权和请求绑定。停止时仅取手动pending。先独占发布manifest，再原子保存reserved；run_root使用上述runs相对目录，parent_agent_path使用本父线程canonical task_name。task_context保存本任务旧记录入口、输入口径及工程版本记录要求 |
+| `reserve` | `task`、`now`、`definition_path`、`parent_agent_path`、`run_root`；可选 `run_id`、`task_context`、`manual_ids`、`include_automatic`、[`child_scopes`](#手动范围与触发时刻) | definition_path 须指向 task 对应的同一文件，按 task 路径读取定义快照。仅有合法pending或可派发手动请求的空闲task可预留；再次核对当前授权和请求绑定。停止时仅取手动pending。先独占发布manifest，再原子保存reserved；run_root使用上述runs相对目录，parent_agent_path使用本父线程canonical task_name。task_context保存本任务旧记录入口、输入口径及工程版本记录要求 |
 | `bind` | `run_id`、`child_agent_id` | child_agent_id 使用内置工具实际返回的 canonical task_name，须精确等于 manifest 中预期 handle |
 | `accept` | `receipt_path`；`supplements` 可选数组 | 核对身份、绑定、manifest哈希、Cron/startup覆盖、手动请求ID/时间/run及结果；真实返回一轮才结清对应请求和实际覆盖水位、释放active，并初始化父交付。已发布回执遗漏交付时，以supplements在同一次state保存中补入已核定事项；任一补充校验失败则不保存接纳。重复回执保留已有交付进度 |
 | `deliveries` | 只有 expected_state_sha256 | 查询所有 run（含业务 finished）的 pending/unknown 交付，返回 run_id、task 和步骤状态及证据 |
@@ -88,6 +88,8 @@ Python API 对应同名函数，`recover` 对应 `recovery_required`，`delivery
 ```
 
 `reserve` 默认取全部就绪手动请求和运行中已到期的自动触发。合并含受限请求的多个身份时，核对兼容性后显式传 `manual_ids` 数组。空数组仅取自动触发，`include_automatic=false` 仅取手动请求，其余保持待派。旧在途或已返回轮沿原 manifest 和回执核对，不补写字段。
+
+仅当选中的受限请求混有父端专属内容时，在 `reserve` 传 `child_scopes`，按请求 ID 给出子端可读的执行范围或已核版本引用，例如 `{"manual_1":"全部启用公司，沿用本轮默认窗口"}`。父端逐项核对对象、截止、用途及限制，禁止扩权、改为 `whole` 或把父端专属内容放进引用、任务上下文和派发指令。原 `scope` 留在父账供同 ID 重送及父端交付核对。账本用 `scope_binding_sha256` 绑定原文与派发范围，manifest 和回执只含派发范围。接纳前父端对照原授权核验实际执行与交付。
 
 需要逐个 Cron 时刻时，运行 `.venv/bin/python src/tasks/scheduler/ledger.py triggers --input <manifest.json>`，按输出 `triggers` 顺序传参。该操作按冻结规则和时区展开闭区间，按绝对时刻去重，不改原规则水位。手动 ID 和 startup 时刻分别取自原 manifest。
 

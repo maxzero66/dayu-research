@@ -194,8 +194,11 @@ def _project_cancellation(base, meta):
         if sha(snapshot) != meta['watchlist_sha256']:
             raise ValueError('公司范围快照已改变')
         for company in read(snapshot)['companies']:
-            if company.get('name') and company['enabled']:
-                history.setdefault(company['company_id'], {})['registry_name'] = company['name']
+            cid = company['company_id']
+            if not company['enabled'] and cid in history:
+                history[cid]['enabled'] = False
+            elif company.get('name') and company['enabled']:
+                history.setdefault(cid, {})['registry_name'] = company['name']
     for cid, window in meta['windows'].items():
         gaps = history.setdefault(cid, {}).setdefault('pending_gaps', [])
         if not any(gap.get('run_id') == meta['run_id'] for gap in gaps):
@@ -301,8 +304,13 @@ def validate(run, meta, review):
                 if not start <= dt(pub) <= end:
                     raise ValueError('原页发布时间不在窗口；旧闻新进展须提供新来源日期')
             elif precision == 'day':
-                day = dt(pub).astimezone(ZoneInfo(meta['timezone'])).date()
-                if not start.astimezone(ZoneInfo(meta['timezone'])).date() <= day <= end.astimezone(ZoneInfo(meta['timezone'])).date():
+                # A date covers the source's calendar day, not the task date of its midnight.
+                marker = dt(pub)
+                zone = ZoneInfo(event['date_timezone']) if event.get('date_timezone') else marker.tzinfo
+                day = marker.date()
+                if marker.astimezone(zone).date() != day:
+                    raise ValueError('原页标注日期与解释时区不符')
+                if not start.astimezone(zone).date() <= day <= end.astimezone(zone).date():
                     raise ValueError('原页日期不在窗口')
                 if '时刻未知' not in event['date_basis']:
                     raise ValueError('日期粒度必须显式声明时刻未知')
@@ -316,16 +324,15 @@ def validate(run, meta, review):
                 s.get('date_evidence', {}).get('status') == 'unknown' or s.get('published_raw') == '未知'
                 for s in event['sources']):
             raise ValueError('全部原页日期未知，只能列为未核实线索')
-        if (pub and precision == 'day' and day == end.astimezone(ZoneInfo(meta['timezone'])).date()
-                and event['verification'] != '未核实线索'):
+        if pub and precision == 'day' and event['verification'] != '未核实线索':
             if event.get('public_by'):
                 require_text(event, ('public_by_basis',))
                 upper = dt(event['public_by'])
-                if upper > end or upper.astimezone(ZoneInfo(meta['timezone'])).date() != day:
+                if upper > end or upper.astimezone(zone).date() != day:
                     raise ValueError('事件公开上界须在标注日期内且不晚于截止时刻')
-            elif not all(s.get('retrieved_at') and dt(s['retrieved_at']) <= end
-                         and dt(s['retrieved_at']).astimezone(ZoneInfo(meta['timezone'])).date()==day
-                         for s in event['sources']):
+            elif day == end.astimezone(zone).date() and not all(
+                    s.get('retrieved_at') and dt(s['retrieved_at']) <= end
+                    and dt(s['retrieved_at']).astimezone(zone).date() == day for s in event['sources']):
                 raise ValueError('同日时刻未知须核定公开上界，否则保留未核实线索和公司缺口')
         for source in event['sources']:
             require_text(source, ('source_id', 'provider', 'title', 'url', 'published_raw', 'retrieved_at',
