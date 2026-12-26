@@ -50,7 +50,7 @@ job 的 schema 为 `audio_dual_job.v1`，必填 input/input_sha256/title/source_
 ```sh
 .venv/bin/python -m src.research_tools.audio_dual \
   --job orch/workpapers/TASK/dual-job.json --output /ABS/TEMP/TASK/dual-run \
-  --evidence-root records/reviews/TASK/asr
+  --evidence-root orch/workpapers/TASK/asr
 # 其他环境：先准备实际支持 Whisper/Qwen 的可信适配器，并在 job 固定其 runtime_id。
 .venv/bin/python -m src.research_tools.audio_dual \
   --runtime my_asr_runtime:create_runtime \
@@ -61,7 +61,7 @@ job 的 schema 为 `audio_dual_job.v1`，必填 input/input_sha256/title/source_
 
 工作目录含 request.json、prepare/、两路 asr/export 的独立编号 attempt 及 runs/ 每次回执。工作目录排他锁不删除。已有成功 checkpoint 逐文件核哈希，ASR 另核实际选项与模型内容，才可复用。失败/中断 attempt 保留，重试新建。未完成导出可接续成功 ASR，不重复识别。改变请求、适配器或成功结果所用模型时使用新目录。已有成功产物被改写/缺失时报告失败，不静默重跑覆盖证据。
 
-CLI 0 为机器完成待核，1 为完成带诊断待核，2 为失败，130 为中断；返回 comparison_review/content_review/listening_review 均 pending。不能把导出或某次 run 回执当作整体下载完成。按责任协议将实际采用的两路稿、时间定位及必要依据归档，工作目录本身仍可清理。
+CLI 0 为机器完成待核，1 为完成带诊断待核，2 为失败，130 为中断；返回 comparison_review/content_review/listening_review 均 pending。不能把导出或某次 run 回执当作整体下载完成。财报下载按[文件位置与任务记录](../../handbook/财报下载.md#二-文件位置与任务记录)保存转录凭据和必要依据。`--evidence-root` 保存的是过程副本，凭据由执行者另记。
 
 主线程运行期间将 SIGTERM 转为中断，沿适配器取消路径等待识别子进程退出、保存 interrupted 回执再释放锁，结束后恢复原信号处理器。非主线程库调用由宿主负责取消；SIGKILL、断电等不可捕获终止不能保证清理与回执，接续前先核实际进程，不把锁可取单独当作旧计算已退出。
 
@@ -75,7 +75,7 @@ CLI 0 为机器完成待核，1 为完成带诊断待核，2 为失败，130 为
 {
   "schema": "audio_dual_batch.v1",
   "workers": 1,
-  "runner": ["/ABS/PYTHON", "-m", "src.research_tools.audio_dual", "--evidence-root", "records/reviews/TASK/asr"],
+  "runner": ["/ABS/PYTHON", "-m", "src.research_tools.audio_dual", "--evidence-root", "orch/workpapers/TASK/asr"],
   "jobs": [{"job": "/ABS/dual-job.json", "sha256": "替换为实际64位SHA256", "workspace": "/ABS/TEMP/TASK/dual-run"}]
 }
 ```
