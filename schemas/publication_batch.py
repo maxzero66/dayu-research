@@ -5,6 +5,7 @@ that the actual differences are exactly the independently reviewed changes.
 """
 import json
 import re
+from datetime import date
 from pathlib import Path
 
 if __package__:
@@ -19,6 +20,8 @@ digest = raw_admission.digest
 raw_digest = raw_admission.raw_digest
 CONTEXT = {'period', 'table', 'statement', 'dimensions', 'row_headers', 'column_headers',
            'source_notes', 'source_labels', 'unit', 'currency', 'scale', 'unknowns'}
+SHARES = raw_admission.common.load_contract(
+    '_publication_shares', raw_admission.HERE / 'reading-notes/v0.1.0/share_basis.py')
 RAW_ID = re.compile(r'data_[0-9a-f-]{36}')
 
 
@@ -45,6 +48,24 @@ def _documentation(value):
     if isinstance(value, (list, dict)):
         return any(_documentation(v) for v in (value.values() if isinstance(value, dict) else value))
     return False
+
+
+def _append_share_bindings(share, note, extra):
+    if not isinstance(note.get('share_basis'), dict):
+        raise ValueError('必须保留原股份关系')
+    bindings = list(share['bindings'])
+    additions = note['share_basis']['bindings'][len(bindings):]
+    if [b['record_id'] for b in additions] != extra:
+        raise ValueError('须按相同次序追加逐项股份绑定')
+    templates = {(b['measure'], tuple(b['reflected_event_ids'])) for b in bindings
+                 if b['reflected_event_ids'] is not None}
+    if not share['events']:
+        templates.add(('shares', ()))
+    for b in additions:
+        events = b['reflected_event_ids']
+        if events is None or (b['measure'], tuple(events)) not in templates:
+            raise ValueError('股份绑定须沿用已核事件反映口径')
+    return dict(share, bindings=bindings + additions)
 
 
 class Remediation:
@@ -114,7 +135,14 @@ class Remediation:
         prior, current = before['record_ids'], note['record_ids']
         old, new = set(prior), set(current)
         expected = dict(before)
-        if 'share_basis' in before:
+        if 'share_basis' in before and new - old:
+            extra = current[len(prior):]
+            if (current[:len(prior)] != prior or len(new) != len(current)
+                    or new & removed or not set(extra) <= self.case_ids):
+                raise ValueError('仅可在原股份关系后追加本批逐项核实的记录')
+            expected['record_ids'] = current
+            expected['share_basis'] = _append_share_bindings(before['share_basis'], note, extra)
+        elif 'share_basis' in before:
             share = before['share_basis']
             kept = [b for b in share['bindings'] if b['record_id'] not in removed]
             expected['share_basis'] = dict(share, bindings=kept)
@@ -187,6 +215,16 @@ class Remediation:
                     if t['file'] == name and (i not in rows or digest(t['before']) != digest(rows[i])
                                               or t['after_sha256'] != raw_digest(packet, rows[i])):
                         raise ValueError('重新核定的附注关联记录与底稿不符')
+        for item in self.ledger['notes'].values():
+            note = item['after']
+            if 'share_basis' not in note:
+                continue
+            share = note['share_basis']
+            for i in set(note['record_ids']) - set(item['before']['record_ids']):
+                row = affected[i]['after'] if i in affected else paired[i]['before']
+                SHARES.check_record_period(row, date.fromisoformat(share['coverage_start']),
+                                           date.fromisoformat(share['coverage_end']),
+                                           date.fromisoformat(share['known_by']))
 
 
 def _fields(old, new, remedy=None):
@@ -272,20 +310,7 @@ def _notes_delta(old, new, actual, sources, remedy=None):
                 share = before['share_basis']
                 if removed.intersection(before['record_ids']):
                     raise ValueError('不得移除既有股份绑定')
-                bindings = list(share['bindings'])
-                additions = note['share_basis']['bindings'][len(bindings):]
-                if [b['record_id'] for b in additions] != extra:
-                    raise ValueError('须按相同次序追加逐项股份绑定')
-                templates = {(b['measure'], tuple(b['reflected_event_ids'])) for b in bindings
-                             if b['reflected_event_ids'] is not None}
-                if not share['events']:
-                    templates.add(('shares', ()))
-                for b in additions:
-                    events = b['reflected_event_ids']
-                    if events is None or (b['measure'], tuple(events)) not in templates:
-                        raise ValueError('股份绑定须沿用已核事件反映口径')
-                bindings.extend(additions)
-                expected['share_basis'] = dict(share, bindings=bindings)
+                expected['share_basis'] = _append_share_bindings(share, note, extra)
             if digest(expected) != digest(note):
                 raise ValueError('超出逐记录限制及绑定更正范围')
         else:
