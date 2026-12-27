@@ -114,7 +114,7 @@ def toml_write(doc, prefix=''):
     return '\n'.join(lines) + '\n'
 
 
-def prepare_agent_home(source, provider, destination, shell_environment=None):
+def prepare_agent_home(source, provider, destination, shell_environment=None, *, allow_agent_subagents=False):
     """Copy selected model/auth only; never import host MCP, plugins, hooks or sessions."""
     source = Path(source).resolve(strict=True)
     selected = tomllib.loads((source / 'config.toml').read_text())
@@ -128,6 +128,7 @@ def prepare_agent_home(source, provider, destination, shell_environment=None):
         doc['model_providers'] = {model_provider: entry}
     doc.update(sandbox_mode='danger-full-access', approval_policy='never', web_search='live',
                features={**{key: False for key in FEATURES}, 'skip_host_skill_discovery': True})
+    doc['features']['multi_agent_v2'] = allow_agent_subagents
     if shell_environment:
         doc['shell_environment_policy'] = {'inherit': 'core', 'ignore_default_excludes': False, 'set': shell_environment}
     destination.mkdir(parents=True)
@@ -146,7 +147,9 @@ def prepare_agent_home(source, provider, destination, shell_environment=None):
 
 
 def install(root, config, port=8765, provider=None, agent_source=None, local_ports=(), runtime_read=(), *,
-            allow_agent_metal=False):
+            allow_agent_metal=False, allow_agent_subagents=False):
+    if type(allow_agent_subagents) is not bool:
+        raise ValueError('allow_agent_subagents 必须为布尔值')
     if type(allow_agent_metal) is not bool:
         raise ValueError('allow_agent_metal 必须为布尔值')
     if sys.platform != 'darwin' or not Path('/usr/bin/sandbox-exec').exists():
@@ -242,7 +245,8 @@ def install(root, config, port=8765, provider=None, agent_source=None, local_por
                      'CODEX_HOME': str(agent_home), 'CODEX_SQLITE_HOME': str(agent_home),
                      'AGENT_SANDBOX_CODEX_HOME': str(agent_home), 'AGENT_TOOLS_FILE': str(release / 'tools/agent-tools.zsh'),
                      'AGENT_SANDBOX_ENDPOINT_HELPER': str(release / 'tools/agent-endpoint.py'), 'CODEX_CA_CERTIFICATE': '/etc/ssl/cert.pem'}
-        prepare_agent_home(agent_source, selected_provider, agent_home, bootstrap)
+        prepare_agent_home(agent_source, selected_provider, agent_home, bootstrap,
+                           allow_agent_subagents=allow_agent_subagents)
     tools = release / 'tools'
     tools.mkdir()
     for name in ('codex-agent-run', 'agent-endpoint.py', 'agent-run-result.py', 'agent-endpoints.defaults.json'):
@@ -345,9 +349,12 @@ def main():
     parser.add_argument('--runtime-read', action='append', type=Path, default=[])
     parser.add_argument('--allow-agent-metal', action='store_true',
                         help='允许 A 和全部子进程查询 Metal 编译服务，默认关闭')
+    parser.add_argument('--allow-agent-subagents', action='store_true',
+                        help='允许 A 的一次性执行 Agent 使用内置子 Agent，默认关闭')
     args = parser.parse_args()
     result = install(args.root, args.config or args.root / 'config/website.json', args.port, args.provider,
-                     args.agent_source, args.allow_local_port, args.runtime_read, allow_agent_metal=args.allow_agent_metal)
+                     args.agent_source, args.allow_local_port, args.runtime_read, allow_agent_metal=args.allow_agent_metal,
+                     allow_agent_subagents=args.allow_agent_subagents)
     print('安装完成。按顺序分别运行：')
     print(str(Path(result['control']) / 'start-scheduler-bridge'))
     print(str(Path(result['control']) / 'start-agent'))
