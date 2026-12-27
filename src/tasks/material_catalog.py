@@ -15,6 +15,7 @@ from markdown_it import MarkdownIt
 from schemas.file_transactions import locked, write_bytes, write_json
 
 ROOT = Path(__file__).resolve().parents[2]
+MEETING_TRACKING = Path('records/disclosure/股东大会到期下载跟进.json')
 TRANSFER = Path('records/disclosure/股东大会清单移交.json')
 
 
@@ -129,7 +130,8 @@ class Catalog:
                 source.append(f"[{event['source_label']}]({event['source_url']})")
             if event['limitations']:
                 source.append(event['limitations'])
-            title = event['title']
+            # A real title can contain cell separators. Keep the JSON verbatim.
+            title = event['title'].replace('|', '&#124;').replace('\r\n', '\n').replace('\r', '\n').replace('\n', '<br>')
             if event.get('meeting_kind') and event['meeting_kind'] not in title:
                 title = f"{event['meeting_kind']} · {title}"
             cells = [_day(event['latest_added_date'], year), company,
@@ -169,17 +171,26 @@ class Catalog:
             raise ValueError('Markdown 未生成全部资料链接')
         return view, len(targets)
 
-    def _check_ids(self, root, data):
+    def _check_ids(self, root, data, *, full=True):
         peer = root / self.peer
+        ids = [e['event_id'] for e in data['events']]
         if peer.exists():
-            keys = {e['event_id'] for e in json.loads(peer.read_bytes())['events']}
-            overlap = keys.intersection(e['event_id'] for e in data['events'])
-            if overlap:
-                raise ValueError(f'两份清单场次 ID 冲突 {sorted(overlap)}')
+            ids.extend(e['event_id'] for e in json.loads(peer.read_bytes())['events'])
+        if len(ids) != len(set(ids)):
+            raise ValueError('两份清单场次 ID 冲突')
+        # Resolve only the explicit cross-catalog links, never infer identity
+        # from similar titles. Do not follow other events' material paths.
+        tracking = root / MEETING_TRACKING
+        if full and len(ids) > 1 and tracking.exists():
+            keys = set(ids)
+            for key, row in json.loads(tracking.read_bytes())['events'].items():
+                alias = row.get('ir_event_id')
+                if alias and alias != key and key in keys and alias in keys:
+                    raise ValueError(f'同场股东大会 ID 冲突 {key}、{alias}')
 
     def _read_pair(self, root, catalog, view, event_ids=None):
         data = json.loads(catalog.read_bytes())
-        self._check_ids(root, data)
+        self._check_ids(root, data, full=event_ids is None)
         expected, links = self.validate(data, root, event_ids=event_ids)
         if view.read_bytes() != expected:
             raise ValueError('Markdown 与已核 JSON 不一致')

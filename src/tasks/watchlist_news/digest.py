@@ -82,7 +82,7 @@ def revised_events(run, events, ledger, revision):
     return result, audit
 
 
-def publish(run, output, companies, news_companies, cutoff, statuses, audit, events, revision=None):
+def publish(run, output, companies, news_companies, cutoff, statuses, audit, events, revision=None, *, blocked=0):
     enabled = [company for company in companies if company.get('enabled') is True]
     expected = {company['company_id'] for company in enabled}
     if not set(news_companies) <= expected:
@@ -90,12 +90,13 @@ def publish(run, output, companies, news_companies, cutoff, statuses, audit, eve
     if {event['company_id'] for event in events} != set(news_companies):
         raise ValueError('新闻事件与展示公司范围不一致')
     selected = [company for company in enabled if company['company_id'] in news_companies]
-    partial = sum(statuses.get(company['company_id']) == 'partial' for company in enabled)
+    total = len(enabled) + blocked
+    partial = blocked + sum(statuses.get(company['company_id']) == 'partial' for company in enabled)
     intro = f'# 自选股新闻\n\n截至 {readable_cutoff(cutoff)}'
     if selected:
         intro += f'\n\n本期收录 **{len(selected)} 家公司** 的相关新闻。'
     if partial and selected:
-        affected = '全部' if partial == len(enabled) else '部分'
+        affected = '全部' if partial == total else '部分'
         intro += (f'\n\n> 阅读范围：{affected}自选公司的资料覆盖不完整；'
                   '未列出新闻的公司不代表没有新动态。')
     content = [intro]
@@ -110,14 +111,20 @@ def publish(run, output, companies, news_companies, cutoff, statuses, audit, eve
             blocks.append(render_event(event))
         content.append('\n\n'.join(blocks))
     if not selected:
-        if not enabled:
+        if not total:
             content.append('本轮没有启用的自选公司。')
         elif partial:
-            content.append(f'本轮 {len(enabled) - partial} 家公司完成检索，{partial} 家检索不完整。本期未收录相关新闻。')
+            content.append(f'本轮 {total - partial} 家公司完成检索，{partial} 家检索不完整。本期未收录相关新闻。')
         else:
             content.append(f'在已覆盖的 {len(enabled)} 家自选公司资料中，未发现可纳入的新增重大或投资相关新闻。')
-    trace = trace_comment({'cutoff': cutoff, 'audit_path': str(audit),
-                           'coverage': {'companies': len(enabled), 'with_news': len(selected), 'partial': partial}})
+    versions = {s['source_id']: s['sha256'] for e in events for s in e.get('sources', [])
+                if 'source_id' in s and 'sha256' in s}
+    event_hash = hashlib.sha256(json.dumps(events, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    trace = trace_comment({'run_id': run.name, 'cutoff': cutoff, 'audit_path': str(audit),
+                           'local_source_sha256': versions, 'events_sha256': event_hash,
+                           'legacy_document_ids': sorted({e['source_document_id'] for e in events
+                                                          if e.get('source_document_id')}),
+                           'coverage': {'companies': total, 'with_news': len(selected), 'partial': partial}})
     result = '\n\n---\n\n'.join(content) + '\n\n' + trace + '\n'
     target = output / '自选股新闻汇总.md'
     if target.exists() and target.read_text() == result:
@@ -135,7 +142,7 @@ def publish(run, output, companies, news_companies, cutoff, statuses, audit, eve
         'previous_sha256': previous_sha, 'result_sha256': result_sha,
         'generator_sha256': sha(Path(__file__)),
         'event_ids': [list(event_key(e)) for e in events],
-        'events_sha256': hashlib.sha256(json.dumps(events, ensure_ascii=False, sort_keys=True).encode()).hexdigest(),
+        'events_sha256': event_hash,
         'reviewed_revision': {'path': str(revision), 'sha256': sha(revision)} if revision else None,
         'omitted_company_ids': [c['company_id'] for c in enabled if c['company_id'] not in news_companies],
         'audit': str(audit)})
@@ -149,6 +156,7 @@ def regenerate(run, revision=None):
     run = record_path(run)
     meta = read(run / 'run.json')
     output = Path(meta.get('output_dir', ROOT / 'output/news' / run.name))
+    blocked = 0
     if meta.get('asset_contract') == 1:
         if meta['status'] != 'finalized':
             raise ValueError('未完成运行请使用finalize')
@@ -158,7 +166,9 @@ def regenerate(run, revision=None):
         snapshot = (run / 'originals/watchlist.json').read_bytes()
         if hashlib.sha256(snapshot).hexdigest() != meta['watchlist_sha256']:
             raise ValueError('名单快照已改变，不能重排汇总')
-        companies = json.loads(snapshot)['companies']
+        scope = json.loads(snapshot)
+        companies = scope['companies']
+        blocked = sum(c['enabled'] for c in scope.get('identity_conflicts', []))
         events = review['events']
         ledger = run / 'workpapers/review.json'
         statuses = {cid: checked['status'] for cid, checked in review['companies'].items()}
@@ -186,7 +196,7 @@ def regenerate(run, revision=None):
         # Persist the validated selection first. A failed output replacement
         # can then resume the same revision instead of reverting to old prose.
         write(active_path, {'path': str(revision.relative_to(run)), 'sha256': sha(revision)})
-    count = publish(run, output, companies, {e['company_id'] for e in events}, meta['cutoff'], statuses, audit, events, revision)
+    count = publish(run, output, companies, {e['company_id'] for e in events}, meta['cutoff'], statuses, audit, events, revision, blocked=blocked)
     return count
 
 

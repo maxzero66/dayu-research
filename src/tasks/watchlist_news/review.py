@@ -154,7 +154,7 @@ def _check_official(run, seeds, companies, complete):
 def check_media_coverage(run, companies):
     """Reconcile the fixed window with actual captures before assembly and publication."""
     from collect import capture_key, query_text, query_alias, split_capped, media_registry
-    from discovery import requirements
+    from discovery import pending_identity, requirements
 
     folder = run / 'workpapers'
     report = read(folder / 'media_discovery_coverage.json', {})
@@ -184,6 +184,8 @@ def check_media_coverage(run, companies):
         if not path.is_file() or sha(path) != expected:
             raise ValueError('本轮索引核查缺少同版依据：' + name)
     seeds = read(folder / 'sources.json')
+    if any(pending_identity(seeds[cid]) for cid in complete):
+        raise ValueError('仍有待核实的检索身份')
     sources = {s['source_id']: s for s in media_registry(folder / 'media_sources.json')['sources']}
     primary, starts, jobs, settings = requirements(run, meta, seeds, sources, query_text, query_alias, True)
     plan = read(folder / 'rss_plan.json')
@@ -199,8 +201,11 @@ def check_media_coverage(run, companies):
                                    or key in daily and hit.get('possibly_truncated')):
             raise ValueError('本轮索引核查缺少成功查询')
     coverage_sha = sha(folder / 'media_discovery_coverage.json')
-    _check_history(run, meta, settings, jobs, plan, latest, companies, complete, audited, coverage_sha)
-    return dict(coverage_sha256=coverage_sha, official=_check_official(run, seeds, companies, complete))
+    history = _check_history(run, meta, settings, jobs, plan, latest, companies, complete, audited, coverage_sha)
+    evidence = dict(coverage_sha256=coverage_sha, official=_check_official(run, seeds, companies, complete))
+    if history:
+        evidence['history'] = history
+    return evidence
 
 
 def _check_history(run, meta, settings, jobs, plan, latest, companies, complete, audited, coverage_sha):
@@ -209,7 +214,7 @@ def _check_history(run, meta, settings, jobs, plan, latest, companies, complete,
     carried = plan.get('reviewed', {})
     verified = reviewed_queries(run, meta, settings) if carried else {}
     selected = {job['id'] for job in plan['selected']}
-    eligible = {cid: set() for cid in audited}
+    eligible = {cid: {} for cid in audited}
     for job in jobs:
         identity, cid = job['id'], job['key'][0]
         if cid not in complete and cid not in audited:
@@ -223,7 +228,8 @@ def _check_history(run, meta, settings, jobs, plan, latest, companies, complete,
                 raise ValueError('历史索引缺口或已核依据失效')
             continue
         if cid in audited and dt(hit['retrieved_at']) >= dt(job['day_end']) + timedelta(hours=settings['index_settle_hours']):
-            eligible[cid].add(identity)
+            eligible[cid][identity] = dict(path=hit['path'], sha256=hit['sha256'])
+    evidence = {}
     for cid in audited:
         proof = companies[cid]['history_review']
         require_text(proof, ('basis', 'coverage_sha256'))
@@ -231,8 +237,35 @@ def _check_history(run, meta, settings, jobs, plan, latest, companies, complete,
         if (cid in complete or proof['coverage_sha256'] != coverage_sha
                 or not isinstance(ids, list) or not ids or not all(isinstance(q, str) for q in ids)
                 or len(ids) != len(set(ids))
-                or not set(ids) <= eligible[cid]):
+                or not set(ids) <= eligible[cid].keys()):
             raise ValueError('分段审核须绑定本公司本轮已稳定、未截断且已核正文的历史查询')
+        # Retention follows these explicit references in the approved review.
+        # Never traverse arbitrary JSON or links in external captured content.
+        for key in ids:
+            evidence[key] = [eligible[cid][key]]
+        basis = proof['basis']
+        if basis.startswith(('workpapers/', 'originals/')):
+            path = inside(run, basis)
+            if not path.is_file() or not path.stat().st_size:
+                raise ValueError('分段审核依据缺失')
+            reference = dict(path=basis, sha256=sha(path))
+            for key in ids:
+                evidence[key].append(reference)
+            if basis.startswith('workpapers/') and path.suffix.lower() == '.json':
+                matched = set()
+                for row in read(path)['items']:
+                    key = row['query']
+                    if key not in ids:
+                        continue
+                    if not _verified_file(run, row):
+                        raise ValueError('分段审核引用的原件缺失或已改变')
+                    matched.add(key)
+                    item = dict(path=row['path'], sha256=row['sha256'])
+                    if item not in evidence[key]:
+                        evidence[key].append(item)
+                if matched != set(ids):
+                    raise ValueError('分段审核查证表未覆盖本次查询')
+    return evidence
 
 
 def assemble(run, judgments_path):

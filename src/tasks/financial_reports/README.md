@@ -26,7 +26,7 @@
 
 ### 股东大会累计清单
 
-按[清单契约](../../../schemas/shareholder-meeting-catalog/v1.0.0/README.md)维护 `output/股东大会.json` 和 `output/股东大会.md`。以当前 JSON 及其 SHA-256 为基线，按场次 ID 合并本轮核定的变更，完整候选放在 `orch/workpapers/<run_id>/`。复用[共用清单模块](../material_catalog.py)，在项目根执行。仅在有变化时用第一条，交付方和调度父端分别用第二条核验。
+核准整表读取权限后按[清单契约](../../../schemas/shareholder-meeting-catalog/v1.0.0/README.md)维护 `output/股东大会.json` 和 `output/股东大会.md`。以当前 JSON 及其 SHA-256 为基线，按场次 ID 合并本轮核定的变更，完整候选放在 `orch/workpapers/<run_id>/`。复用[共用清单模块](../material_catalog.py)，在项目根执行。仅在有变化时用第一条，交付方和调度父端分别用第二条核验。
 
 ```sh
 .venv/bin/python -m src.tasks.financial_reports.meeting_catalog --publish "$candidate" --base-sha256 "$base_sha256"
@@ -37,7 +37,7 @@
 
 #### 历史场次移交
 
-仅当用户明确指定将公开活动 JSON 已收录的某场股东大会移入本清单时，由财报任务执行。先核原始指令、两份跟进的同一 ID、主体、会议性质、实际召开日及资料验收。按[下载协议](../../../handbook/财报下载.md#年度股东大会与临时股东大会)核准公司治理目录中的同版材料，切换前保留旧路径可核。新资料另按正常流程提交。普通线索交接、补件和选篇不调用移交。
+仅当用户明确指定将公开活动 JSON 已收录的某场股东大会移入本清单时，由财报任务执行。先核原始指令、两份跟进的同一 ID 或唯一 `ir_event_id` 关联、主体、会议性质、实际召开日及资料验收。按[下载协议](../../../handbook/财报下载.md#年度股东大会与临时股东大会)核准公司治理目录中的同版材料，切换前保留旧路径可核。新资料另按正常流程提交。普通线索交接、补件和选篇不调用移交。
 
 在 `records/reviews/<任务ID>/` 保留本场移交依据 JSON，逐项核实下列字段。程序只核输入及版本，执行者负责核对实际授权。
 
@@ -79,7 +79,7 @@ checks = transfer("records/reviews/<任务ID>/transfer.json")
 
 调度调用显式传入本轮 `--timezone`，禁止依赖CLI缺省值代替调度配置。逐项审核JSON保存 `actual_check_at` 和 `timezone`；旧审核缺少时区或时区与本轮不同时返回 `needs_review`，按已有实际核查时间重算调度日并核定依赖时区的门槛，复用仍适用的查源证据。下载截止日及公司登记交接按任务定义传递。
 
-全计划审核以当前计划 SHA、时区和全部有效 ID 为基线，逐项保存 `item_id`、`target` 和带时区 `eligibility_at` 或 `last_date_check_day`。`--previous` 只传最新已审全量版。定向请求沿用全量校验，限定实际处理及退出，保留 `selected_item_ids`。基线失效时按任务书在授权内恢复各项证据和门槛，未核项保留原状态。定向输出不得作全量基线。
+全计划审核以当前计划 SHA、时区和全部有效 ID 为基线，逐项保存 `item_id`、`target` 和带时区 `eligibility_at` 或 `last_date_check_day`。`--previous` 优先传最新已审全量版。确认从未形成全量审核且只有定向记录时，传最新已审定向版，仅用于识别基线缺失。按返回 JSON 在本次授权内重核或确认无待办，不能只凭退出码 2 判断。已知原审核遗失时先核对历史，不用空文件或定向版冒充。定向请求沿用全量校验，限定实际处理及退出，保留 `selected_item_ids`。基线失效时按任务书在授权内恢复各项证据和门槛，未核项保留原状态。定向输出不得作全量基线。
 
 计划变化按[计划披露记录](../../../handbook/财报下载.md#计划披露记录)处理。核对新计划哈希，按稳定 ID 复用适用的门槛和当日查源依据。工程改动遵循[公共工程授权与工作树](../../../AGENTS.md#公共工程授权与工作树)。
 

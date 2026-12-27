@@ -108,7 +108,18 @@ class PlanUpdateTests(unittest.TestCase):
         reopen = {**create, 'exit_version': version}
         for _ in range(2):
             self.assertEqual(update.update_plan(self.path, [reopen], NOW)['items'], [unrelated, item])
-        exited = update.update_plan(self.path, [remove], NOW)
+        # An identical re-entry is still a new generation. Stale updates and
+        # deletes cannot be distinguished from fresh ones by the item alone.
+        before = self.path.read_bytes()
+        edit = dict(remove, after=dict(item, notes='新安排'))
+        for stale in (remove, edit, dict(remove, exit_version=2)):
+            with self.subTest(stale=stale), self.assertRaisesRegex(ValueError, '退出序号'):
+                update.update_plan(self.path, [dict(other, before=unrelated, after=None), stale], NOW)
+            self.assertEqual(self.path.read_bytes(), before)
+        update.update_plan(self.path, [dict(edit, exit_version=version)], NOW)
+        fresh = dict(remove, before=edit['after'], exit_version=version)
+        exited = update.update_plan(self.path, [fresh], NOW)
+        self.assertEqual(update.update_plan(self.path, [fresh], NOW), exited)
         self.assertEqual(exited['exit_versions'][item['id']], 2)
         with self.assertRaisesRegex(ValueError, '退出'):
             update.update_plan(self.path, [reopen], NOW)

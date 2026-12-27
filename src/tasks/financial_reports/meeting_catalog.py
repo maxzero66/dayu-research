@@ -24,7 +24,10 @@ TABLE = """## 会议资料
 def _load_events(root):
     state = strict_json_loads((root / FOLLOWUP).read_bytes())
     meetings.validate(state)
-    return state['events']
+    events = state['events']
+    # A transferred catalog entry keeps its public ID. Both spellings must
+    # resolve to the same validated record, never to two independent events.
+    return {**events, **{row['ir_event_id']: row for row in events.values() if 'ir_event_id' in row}}
 
 
 def _check_event(root, event, tracked, existing_ids):
@@ -79,11 +82,14 @@ def _candidates(root, decision, evidence, source, target):
             or _versions(old) != _versions(new) or evidence not in new['review_paths']):
         raise ValueError('移交须保留原场次、主体、日期、资料版本、录音配对和交接依据')
     lead = public._load_events(root).get(key)
-    record = _load_events(root).get(key)
+    records = _load_events(root)
+    record = records.get(key)
     public._check_event(root, old, lead, None)
     if (lead.get('meeting_kind') != new['meeting_kind'] or not record
             or record.get('ir_event_id', key) != key):
         raise ValueError('两份跟进记录尚未确认同一场股东大会')
+    if any(e['event_id'] != key and records.get(e['event_id']) is record for e in target['events']):
+        raise ValueError('同一场股东大会已用另一 ID 收录')
     if decision['updated_on'] < max(source['updated_on'], target['updated_on']):
         raise ValueError('禁止回退清单日期')
     rows = [e for e in source['events'] if e['event_id'] != key]

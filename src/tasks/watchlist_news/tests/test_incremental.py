@@ -60,7 +60,7 @@ class IncrementalTests(unittest.TestCase):
             collect.rss(run, retry)
         return request.call_count
 
-    def finish(self, run, *, checked_ids=None, complete=False):
+    def finish(self, run, *, checked_ids=None, complete=False, basis=None):
         review = read(run / 'workpapers/review.json')
         review.update(approved=True, reviewed_at=read(run / 'run.json')['cutoff'])
         for checked in review['companies'].values():
@@ -72,13 +72,12 @@ class IncrementalTests(unittest.TestCase):
         if checked_ids:
             review['companies']['a']['history_review'] = dict(
                 query_ids=checked_ids, coverage_sha256=sha(run / 'workpapers/media_discovery_coverage.json'),
-                basis='Fixture body and date checked against primary materials')
+                basis=basis or 'Fixture body and date checked against primary materials')
         if complete:
             review['companies']['a'].update(status='completed_with_stated_scope', gaps=[],
                 official_evidence=dict(path='workpapers/audit.md', sha256=sha(run / 'workpapers/audit.md')))
         if checked_ids or complete:
-            review['discovery_evidence'] = dict(
-                coverage_sha256=sha(run / 'workpapers/media_discovery_coverage.json'), official={})
+            review['discovery_evidence'] = task.check_media_coverage(run, review['companies'])
         write(run / 'workpapers/review.json', review)
         task.finalize(run)
 
@@ -114,6 +113,42 @@ class IncrementalTests(unittest.TestCase):
         result = read(self.base/'state.json')['research']['companies']['a']
         self.assertEqual(result['pending_gaps'], [])
         self.assertEqual(result['last_successful_coverage_end'], '2026-10-28T12:00:00+08:00')
+
+    def test_indirect_history_sources_stay_bound_after_cache_release(self):
+        from retention import release_cache
+        run = self.init()
+        self.rss(run)
+        wp = run / 'workpapers'
+        job, = read(wp / 'rss_plan.json')['selected']
+        cap = next(c for c in read(wp / 'rss_access.json') if list(collect.capture_key(c)) == job['key'])
+        cited = run / 'originals/checked.txt'
+        cited.write_text('checked body')
+        basis = wp / 'history.json'
+        write(basis, dict(items=[dict(query=job['id'], path='originals/checked.txt', sha256=sha(cited))]))
+        self.finish(run, checked_ids=[job['id']], basis='workpapers/history.json')
+        release_cache(run, read(wp / 'review.json'), self.root / 'cache')
+        new = self.init(28)
+        meta = read(new / 'run.json')
+        for source in [basis, cited, run / cap['path']]:
+            original = source.read_bytes()
+            self.assertIn(job['id'], discovery.reviewed_queries(new, meta, self.settings))
+            source.write_bytes(b'changed')
+            self.assertNotIn(job['id'], discovery.reviewed_queries(new, meta, self.settings))
+            source.write_bytes(original)
+
+    def test_retry_only_refreshes_unresolved_truncated_day(self):
+        run = self.init()
+        response = self.response
+        def capped(url, **kw):
+            result = response(url)
+            if 'after%3A2026-10-20' in url:
+                result.content = b'<rss><channel>' + b'<item/>' * 100 + b'</channel></rss>'
+            return result
+        with patch.object(self, 'response', side_effect=capped):
+            self.rss(run)
+        self.assertEqual(self.rss(run), 0)
+        self.assertEqual(self.rss(run, retry=True), 1)
+        self.assertEqual(self.rss(run, retry=True), 0)
 
     def test_alias_change_invalidates_reviewed_job(self):
         first = self.init()

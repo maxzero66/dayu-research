@@ -129,6 +129,9 @@ def _initialize(base, snapshot, sources, cutoff, triggers, timezone, output_base
         _check_coverage_cutoff(old, cutoff_utc)
         last = old.get('last_successful_coverage_end')
         start = dt(last) - timedelta(hours=2) if last and old.get('enabled', True) else initial_start
+        unresolved = state.get('research', {}).get('identity_gaps', {}).get(company.get('name'))
+        if unresolved:
+            start = min(start, dt(unresolved))
         for gap in old.get('pending_gaps', []):
             start = min(start, dt(gap['window_start']))
         if start > cutoff_dt:
@@ -396,21 +399,31 @@ def finalize(run):
             raise ValueError('本轮写前研究状态与现有记录不符，先核对防重依据')
     if prior is None and (projected is not None or (Path(meta['output_dir']) / '自选股新闻汇总.md').exists()):
         raise ValueError('本轮已有结果但缺少原审核，不能重新推进覆盖')
-    companies = [c for c in read(run / 'originals/watchlist.json')['companies'] if c.get('enabled') is True]
+    scope = read(run / 'originals/watchlist.json')
+    companies = [c for c in scope['companies'] if c.get('enabled') is True]
+    conflicts = scope.get('identity_conflicts', [])
+    blocked = sum(c['enabled'] for c in conflicts)
     output = Path(meta['output_dir'])
     output.mkdir(parents=True, exist_ok=True)
     by_company = {c['company_id']: [e for e in review['events'] if e['company_id'] == c['company_id']] for c in companies}
     research = state.setdefault('research', {})
     history = research.setdefault('companies', {})
-    all_companies = read(run / 'originals/watchlist.json')['companies']
+    all_companies = scope['companies']
+    unresolved = {cid for c in conflicts for cid in c['candidate_ids']}
+    for c in conflicts:
+        if c['enabled']:
+            research.setdefault('identity_gaps', {}).setdefault(
+                c['name'], (dt(meta['cutoff']) - timedelta(hours=24)).isoformat())
     enabled_ids = set(meta['windows'])
-    for cid in set(history) | {c['company_id'] for c in all_companies}:
+    for cid in (set(history) - unresolved) | {c['company_id'] for c in all_companies}:
         history.setdefault(cid, {})['enabled'] = cid in enabled_ids
     for company in all_companies:
         if 'name' in company:
             history[company['company_id']]['registry_name'] = company['name']
     for company in companies:
         cid = company['company_id']
+        # The resolved company's window now owns this gap, even on partial completion.
+        research.get('identity_gaps', {}).pop(company.get('name'), None)
         checked, events = review['companies'][cid], by_company[cid]
         old = history.setdefault(cid, {})
         _check_coverage_cutoff(old, dt(meta['cutoff']))
@@ -460,10 +473,11 @@ def finalize(run):
     from digest import publish
     publish(run, output, companies, {cid for cid, events in by_company.items() if events},
             meta['cutoff'], {cid: checked['status'] for cid, checked in review['companies'].items()},
-            inside(run, review['audit_path']), review['events'])
+            inside(run, review['audit_path']), review['events'], blocked=blocked)
     completed = sum(c['status'] == 'completed_with_stated_scope' for c in review['companies'].values())
-    result = dict(research_status='completed' if completed == len(companies) else 'completed_with_gaps',
-                  completed=completed, total=len(companies), partial=len(companies)-completed,
+    total = len(companies) + blocked
+    result = dict(research_status='completed' if completed == total else 'completed_with_gaps',
+                  completed=completed, total=total, partial=total-completed,
                   major_news_companies=sum(any(e['major'] for e in es) for es in by_company.values()),
                   summary_path=str(output / '自选股新闻汇总.md'), cutoff=meta['cutoff'], notification_status='pending',
                   scheduled_triggers=meta['scheduled_triggers'])

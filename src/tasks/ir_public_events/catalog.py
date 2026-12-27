@@ -33,7 +33,7 @@ def _load_events(root):
 
 def _check_event(root, event, tracked, existing_ids):
     key = event['event_id']
-    if not tracked or tracked['event_id'] != key or tracked['company'] != event['company']:
+    if not tracked or tracked.get('event_id', key) != key or tracked['company'] != event['company']:
         raise ValueError(f'与跟进身份不一致 {key}')
     actual = tracked.get('event_date_original')
     if actual and event['event_date'] and actual != event['event_date']:

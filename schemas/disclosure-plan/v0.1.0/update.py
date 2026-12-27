@@ -23,7 +23,7 @@ def parse_timestamp(value):
 
 
 def update_plan(path, changes, now):
-    """Each change is {id, before, after}; a re-entry also cites exit_version.
+    """Each change is {id, before, after}; after an exit, bind exit_version.
 
     Only touched IDs are compared, so independent edits can commit together.
     Changed touched items must be reviewed again, never blindly overwritten.
@@ -37,8 +37,8 @@ def update_plan(path, changes, now):
             raise ValueError('变更须含 id、before、after')
         if 'exit_version' in change:
             version = change['exit_version']
-            if change['before'] is not None or type(version) is not int or version < 1:
-                raise ValueError('仅重新准入可指定正整数退出序号')
+            if type(version) is not int or version < 1:
+                raise ValueError('退出序号须为正整数')
         identity = change['id']
         if not isinstance(identity, str) or not identity or identity in seen:
             raise ValueError('变更 ID 无效或重复')
@@ -66,8 +66,8 @@ def update_plan(path, changes, now):
                 continue  # An already-applied identical change is idempotent.
             if actual != before:
                 raise ValueError('条目已变化，须重新核对本条：' + identity)
-            if before is None and change.get('exit_version') != exits.get(identity):
-                raise ValueError('须核对本条最近退出及重新准入依据：' + identity)
+            if change.get('exit_version') != exits.get(identity):
+                raise ValueError('须核对本条最新退出序号及变更依据：' + identity)
             if after is not None and after.get('status') == '已完成':
                 raise ValueError('已完成仅供兼容历史记录，核实完成并留存依据后请移除条目：' + identity)
             changed = True

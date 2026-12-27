@@ -15,7 +15,7 @@
     },
     "exit_versions": {
       "type": "object",
-      "description": "按稳定 ID 保存最近退出序号，仅用于重新准入时核对并发变化。",
+      "description": "按稳定 ID 保存最近退出序号，重新准入、修改及删除时核对并发变化。",
       "propertyNames": {"$ref": "#/$defs/text"},
       "additionalProperties": {"type": "integer", "minimum": 1}
     },
