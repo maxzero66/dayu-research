@@ -40,20 +40,8 @@ def _split_ratio(event):
     return Fraction(int(counts[0]), int(counts[1]))
 
 
-def convert_record(record, note, as_of, basis_date=None, timezone='Asia/Shanghai', *,
-                   scale_conversion=None, expected_measure=None):
-    """Apply share events in original units; an explicit scale is applied separately by the caller."""
-    ZoneInfo(timezone)  # Validate even when all supplied dates have no time component.
-    cutoff = date.fromisoformat(as_of)
-    target = date.fromisoformat(basis_date or as_of)
-    share = note['share_basis']
-    start, end = (date.fromisoformat(share[k]) for k in ('coverage_start', 'coverage_end'))
-    if target > cutoff:
-        raise ValueError('目标股份口径日期晚于信息截止日')
-    if not start <= target <= end:
-        raise ValueError('目标日期超出已核拆股覆盖，不能宣称已统一至该日口径')
-    if date.fromisoformat(share['known_by']) > cutoff:
-        raise ValueError('拆股说明的必要证据不能确认在信息截止日前可用')
+def check_record_period(record, start, end, cutoff, timezone='Asia/Shanghai'):
+    """Check actual dates separately from the requested conversion date."""
     period = record['context']['period']
     if period.get('instant'):
         if period.get('start') or period.get('end'):
@@ -69,6 +57,23 @@ def convert_record(record, note, as_of, basis_date=None, timezone='Asia/Shanghai
         raise ValueError('记录实际期间晚于信息截止日')
     if min(dates) < start or max(dates) > end:
         raise ValueError('记录实际期间超出已核事件覆盖')
+
+
+def convert_record(record, note, as_of, basis_date=None, timezone='Asia/Shanghai', *,
+                   scale_conversion=None, expected_measure=None):
+    """Apply share events in original units; an explicit scale is applied separately by the caller."""
+    ZoneInfo(timezone)  # Validate even when all supplied dates have no time component.
+    cutoff = date.fromisoformat(as_of)
+    target = date.fromisoformat(basis_date or as_of)
+    share = note['share_basis']
+    start, end = (date.fromisoformat(share[k]) for k in ('coverage_start', 'coverage_end'))
+    if target > cutoff:
+        raise ValueError('目标股份口径日期晚于信息截止日')
+    if not start <= target <= end:
+        raise ValueError('目标日期超出已核拆股覆盖，不能宣称已统一至该日口径')
+    if date.fromisoformat(share['known_by']) > cutoff:
+        raise ValueError('拆股说明的必要证据不能确认在信息截止日前可用')
+    check_record_period(record, start, end, cutoff, timezone)
     bindings = [b for b in share['bindings'] if b['record_id'] == record['id']]
     if len(bindings) != 1 or bindings[0]['reflected_event_ids'] is None:
         raise ValueError('记录股份口径未核定，不能推定尚未拆股或已反映全部拆股')
