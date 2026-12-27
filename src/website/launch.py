@@ -355,10 +355,8 @@ def main():
     result = install(args.root, args.config or args.root / 'config/website.json', args.port, args.provider,
                      args.agent_source, args.allow_local_port, args.runtime_read, allow_agent_metal=args.allow_agent_metal,
                      allow_agent_subagents=args.allow_agent_subagents)
-    print('安装完成。按顺序分别运行：')
-    print(str(Path(result['control']) / 'start-scheduler-bridge'))
-    print(str(Path(result['control']) / 'start-agent'))
-    print(str(Path(result['control']) / 'start-web'))
+    print('安装完成。核对已有服务和队列后，在项目根目录启动缺失角色：')
+    print('.venv/bin/python -m src.website.start')
     policy = Settings.load(args.root, Path(result['release']) / 'config.json', result['release']).network
     host = policy.listen_host
     if host in ('0.0.0.0', '::'):

@@ -36,38 +36,23 @@ cd /ABS/PATH/TO/dayu-research
 
 A 是本网站的执行启动器；原常驻调度 Agent 仍单独运行。启动本网站不会启动第二套调度循环。新闻、研报与日历只需要 Web。股票列表、启停设置、按公司查电话会、执行、任务及日志接口还需要 A。查询公司不启动执行 Agent，无需配置模型。调度任务维护另外需要通信代理。
 
-启动前先按下文“查看状态”确认对应进程未运行。前台和后台方式选择一种即可。
+### 后台启动
 
-前台运行：三个终端分别执行，先通信代理、再 A、最后 Web。日志直接显示在对应终端，按 `Ctrl+C` 停止对应进程。
-
-终端一：
+先按[查看状态与日志](#查看状态与日志)核对进程和端口。按[保护作业](../../handbook/投研网站建设与维护.md#启动与部署)核对两端队列和执行子进程。日常在 Mac 的宿主终端或已获准的宿主执行环境中运行：
 
 ```sh
-./.website-control/start-scheduler-bridge
+.venv/bin/python -m src.website.start
 ```
 
-终端二：
+[启动器](start.py)按通信代理、A、Web 的顺序补启缺失角色。只启动指定角色时，在命令末尾写角色名，例如 `.venv/bin/python -m src.website.start web`。已运行的角色显示 PID 和实际版本，保留原进程。换版或迁移原前台进程时先按[停止与重启](#停止与重启)核对并停妥相应角色。
 
-```sh
-./.website-control/start-agent
-```
+启动器通过当前用户的 `launchctl submit` 临时启动 Python，调用安装器生成的 Seatbelt 脚本，让每个角色在独立会话中运行。取得 PID 后移除临时标签，再核对进程和监听。启动命令结束后可退出 Agent 或终端。服务不自动重启，注销或重启 Mac 后重新运行启动命令。
 
-终端三：
+启动报错时先查实际角色、日志和系统提示。首次从“文稿”目录启动可能需要用户确认 Python 访问该目录。权限受限时保留已运行的服务，报告受阻角色。遇到未核清的排队、执行或投递状态，按[安全边界和恢复](#安全边界和恢复)对账，禁止通过重复提交或清库恢复。
 
-```sh
-./.website-control/start-web
-```
+### 前台调试
 
-SSH 后台运行：在同一个终端执行以下命令，退出 SSH 后服务继续运行。
-
-```sh
-umask 077
-nohup ./.website-control/start-scheduler-bridge >> .website-control/scheduler-state/service.log 2>&1 < /dev/null &
-nohup ./.website-control/start-agent >> .website-control/agent-state/service.log 2>&1 < /dev/null &
-nohup ./.website-control/start-web >> .website-control/web-state/service.log 2>&1 < /dev/null &
-```
-
-上述方式不设置开机自动启动；Mac 重启后需要重新启动这三个网站进程。
+只有需要前台调试时，按上表入口在三个终端依次启动通信代理、A 和 Web，日志显示在对应终端。按下文停止并核实退出后，再切回后台启动。
 
 ## 访问与登录
 
@@ -124,7 +109,7 @@ tail -n 100 .website-control/agent-state/service.log
 kill -TERM <PID>
 ```
 
-确认原进程已退出后，再用“日常启动”中的对应命令启动。重启 Web 只停止 Web，A 可继续运行。
+确认原进程退出后，按[后台启动](#后台启动)补启对应角色。只重启 Web 时保留 A 及通信代理。
 
 需要同时重启通信代理、A 和 Web 时：
 
@@ -163,6 +148,7 @@ python3 -m venv .venv
 
 | 修改内容 | 重新冻结 | 重启范围 |
 | --- | --- | --- |
+| 仅修改宿主启动器 [start.py](start.py) | 不需要 | 下次后台启动生效，已运行的进程保持原状 |
 | 原路径下的公司登记、停用设置、新闻、报告、活动资料与同模板网页、披露计划、调度任务定义及触发配置内容 | 不需要 | 不需要，刷新相应页面；调度生效仍由原父 Agent 按协议处理 |
 | 已登记协议路径下的正文及项目 AGENTS.md | 不需要 | 新启动的执行请求由 A 读取并留存当轮副本；已有请求保持原输入/版本记录 |
 | 纯页面代码、模板或网络监听/允许网段 | 需要 | Web |
@@ -307,13 +293,14 @@ A 通过投递前检查后才写入 `records/website/requests/<id>.json`，此�
 node --check src/website/static/site.js
 ```
 
-macOS 真正的外层验证须从已有沙箱之外执行：
+macOS 真实启动与外层验证须从已有沙箱之外执行。后台启动专项使用临时合成站，验证临时终端关闭后服务可用、重复启动与单角色补启。
 
 ```sh
+.venv/bin/python -m src.website.tests.probe_start
 .venv/bin/python -m src.website.tests.probe_seatbelt --output /private/tmp/website-seatbelt-evidence
 ```
 
-输出目录必须为新目录。此探针只用临时项目、合成文件和自建服务，不进行真实模型请求、下载、研究、通知或生产 task 维护。允许对照失败、SIGABRT、策略编译失败都判为失败，不当成越界拒绝通过。
+Seatbelt 探针的输出目录必须为新目录。此探针只用临时项目、合成文件和自建服务，不进行真实模型请求、下载、研究、通知或生产 task 维护。允许对照失败、SIGABRT、策略编译失败都判为失败，不当成越界拒绝通过。
 
 增加 `--browser --lan-host <本机IPv4局域网地址>` 可用全新 Chrome 验证 LAN 登录、名单维护和 HTTP 非安全上下文中的任务 UUID；执行提交由浏览器拦截，不投递 Agent。未覆盖另一台设备的实际路由/防火墙情况。
 
