@@ -59,7 +59,7 @@ class DigestTests(unittest.TestCase):
         for value in ('#### 甲发布具体产品计划', '**摘要：**', '**可能影响：**', '**后续关注：**', '[原文](<https://example.org/article>)'):
             self.assertIn(value, text)
         for value in ('TECH-ID', 'source_provider', '原页发表', '事件日期', '正文定位', '## 乙｜', 'summaries/', 'news/'):
-            self.assertNotIn(value, text)
+            self.assertNotIn(value, BeautifulSoup(MarkdownIt().render(text), "html.parser").get_text())
         self.assertEqual({p.name for p in self.output.iterdir()}, {'自选股新闻汇总.md'})
 
     def test_trace_is_hidden_but_limits_sources_and_review_mapping_remain(self):
@@ -70,6 +70,8 @@ class DigestTests(unittest.TestCase):
         comments = re.findall(r'<!--(.*?)-->', text, flags=re.S)
         self.assertEqual(len(comments), 1)
         trace = json.loads(comments[0])
+        self.assertEqual(trace['run_id'], self.run.name)
+        self.assertEqual(trace['legacy_document_ids'], ['TECH-ID'])
         self.assertEqual(trace['audit_path'], str(audit))
         self.assertEqual(trace['cutoff'], cutoff)
         visible = re.sub(r'<!--.*?-->', '', text, flags=re.S)
@@ -81,6 +83,18 @@ class DigestTests(unittest.TestCase):
         self.assertNotIn('audit_path', rendered.get_text())
         self.assertIn('部分自选公司的资料覆盖不完整', rendered.get_text())
         self.assertEqual([a['href'] for a in rendered.find_all('a')], [self.event['source_url']])
+
+    def test_local_versions_only_in_comment(self):
+        sources = [dict(source_id=key, sha256=sha(self.source), url='https://example.org/' + str(i))
+                   for i, key in enumerate(['ID1', 'ID2-->'])]
+        publish(self.run, self.output, self.companies, {'a'}, '2026-10-25T20:00:00+08:00',
+                {'a': 'partial'}, self.audit, [dict(self.event, sources=sources)])
+        text = (self.output / '自选股新闻汇总.md').read_text()
+        trace = json.loads(text.split('<!--')[1].split('-->')[0])
+        self.assertEqual(trace['local_source_sha256'], {s['source_id']: s['sha256'] for s in sources})
+        visible = BeautifulSoup(MarkdownIt().render(text), 'html.parser').get_text()
+        self.assertNotIn('ID2', visible)
+        self.assertNotIn(sha(self.source), visible)
 
     def test_empty_news_keeps_scope_and_does_not_hide_incomplete_coverage(self):
         for statuses, expected in [

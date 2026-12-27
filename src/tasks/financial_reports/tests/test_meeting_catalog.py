@@ -61,6 +61,14 @@ class MeetingCatalogTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '文件版本'):
             c.read_catalog(self.root)
 
+    def test_title_delimiters_only_escaped_in_view(self):
+        title = '股东会 | 2026\r\n下午场'
+        self.event['title'] = title
+        self.track(title=title)
+        c.publish(self.data, 'new', self.root)
+        self.assertIn('股东会 &#124; 2026<br>下午场', (self.root / c.VIEW).read_text())
+        self.assertEqual(c.read_catalog(self.root)[0]['events'][0]['title'], title)
+
     def test_reject_wrong_meeting_and_unheld(self):
         for changes in [dict(company='乙'), dict(kind='年度股东大会'), dict(meeting_date='2026-09-10'),
                         dict(title='其他会议'), dict(status='已取消'),
@@ -125,6 +133,27 @@ class MeetingCatalogTest(unittest.TestCase):
                         updated_on='2026-10-21')
         self.put(path, decision)
         return path, decision
+
+    def test_transfer_follows_unique_alias_and_prevents_double_listing(self):
+        path, decision = self.prepare_transfer()
+        state = json.loads((self.root / c.FOLLOWUP).read_bytes())
+        state['events']['meeting'] = dict(state['events'].pop('local-demo'), ir_event_id='local-demo')
+        self.put(c.FOLLOWUP, state)
+        target, checks = c.read_catalog(self.root)
+        duplicate = dict(decision['meeting_event'], event_id='meeting')
+        target['events'].append(duplicate)
+        with self.assertRaisesRegex(ValueError, 'ID 冲突'):
+            c.publish(target, checks['json_sha256'], self.root)
+        c.transfer(path, root=self.root)
+        target, checks = c.read_catalog(self.root)
+        self.assertIn(decision['meeting_event'], target['events'])
+        self.assertEqual(json.loads((self.root / c.FOLLOWUP).read_bytes()), state)
+        target['events'].append(duplicate)
+        with self.assertRaisesRegex(ValueError, 'ID 冲突'):
+            c.publish(target, checks['json_sha256'], self.root)
+        state['events']['local-demo'] = dict(self.record, ir_event_id='ambiguous')
+        with self.assertRaisesRegex(ValueError, '重复关联'):
+            c.meetings.validate(state)
 
     def test_transfer_requires_decision_same_event_versions_and_both_baselines(self):
         path, decision = self.prepare_transfer()

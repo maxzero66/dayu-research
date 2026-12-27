@@ -50,6 +50,15 @@ class CatalogTest(unittest.TestCase):
         entries = {e['event_id']: dict(e, event_date_original=e['event_date']) for e in self.data['events']}
         self.put(c.FOLLOWUP, json.dumps({'events': entries}))
 
+    def test_tracking_key_is_sufficient_but_conflicting_echo_fails(self):
+        row = dict(self.event)
+        del row['event_id']
+        self.put(c.FOLLOWUP, json.dumps(dict(events={'a': row})))
+        c.publish(self.data, 'new', self.root)
+        self.put(c.FOLLOWUP, json.dumps(dict(events={'a': dict(row, event_id='other')})))
+        with self.assertRaisesRegex(ValueError, '跟进身份'):
+            c.read_catalog(self.root)
+
     def test_bootstrap_exact_then_idempotent(self):
         self.put(c.VIEW, c.render(self.data).decode())
         before = self.view.stat().st_mtime_ns

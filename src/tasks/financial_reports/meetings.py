@@ -10,8 +10,9 @@ from jsonschema import Draft202012Validator
 from schemas.file_transactions import locked, write_json
 from src.research_tools.artifacts import strict_json_loads
 from src.tasks.company_scope import ROOT, encoded, registered_companies
+from src.tasks.material_catalog import MEETING_TRACKING
 
-FOLLOWUP = ROOT / 'records/disclosure/股东大会到期下载跟进.json'
+FOLLOWUP = ROOT / MEETING_TRACKING
 PUBLIC_EVENTS = ROOT / 'records/disclosure/公司公开活动资料跟进.json'
 SCHEMA = ROOT / 'schemas/shareholder-meetings/v0.1.0/schema.json'
 _validator = Draft202012Validator(strict_json_loads(SCHEMA.read_bytes()))
@@ -42,7 +43,7 @@ def validate(state):
         if row['eligible_at'] is not None:
             _instant(row['eligible_at'])
         alias = row.get('ir_event_id', key)
-        if alias in aliases:
+        if alias in aliases or (alias != key and alias in state['events']):
             raise ValueError(f'公开活动重复关联股东大会：{alias}')
         aliases.add(alias)
 
