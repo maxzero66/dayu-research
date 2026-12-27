@@ -298,6 +298,10 @@ A 通过投递前检查后才写入 `records/website/requests/<id>.json`，此�
 - 重启后 running 标为 interrupted，停止启动后续队列，直到用户核对原进程已结束及实际副作用，并在详情中明确确认。原请求不重派；中断已核对后才可提交关联补充。dispatching 标为 unknown，等待核清或原调度回执。
 - A 与子 Agent 共享外层权限，允许范围内的业务文件、数据库和日志不构成不可篡改审计或用户批准。范围外的保护由 OS 实施；允许范围内的正确性由协议和版本记录负责。
 
+## Linux T3 Code 运行时适配
+
+Linux 上可改用 [t3_runtime](t3_runtime/README.md)：以 systemd user 服务托管 Web、A、调度通信代理与巡查桥，由 T3 Code CLI 创建/续接 Agent 线程，替代 macOS Seatbelt、`codex-agent-run` 和 Codex App Server。数据和业务协议不变，边界与未迁移项见该目录说明。
+
 ## 验证
 
 工作台直接加载 [theme.css](static/theme.css)，各页面的专用布局在 [site.css](static/site.css)。活动站[构建器](../web_transcript/site.py)在生成 HTML 时内嵌同一份基础样式，成品可独立使用。改动共用样式后，工作台按纯页面变更验证和生效，活动站按[构建与验收](../../handbook/活动双语译稿与网页.md#构建与验收)预览，分别核对桌面和手机上的搜索、目录跳转和正文可读性。
