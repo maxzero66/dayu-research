@@ -6,6 +6,11 @@
       "::1/128"
     ]
   },
+  "gateway": {
+    "enabled": false,
+    "base_path": "/dayu",
+    "allowed_origins": []
+  },
   "watchlist": {
     "path": "config/watchlist.json",
     "contract_directory": "schemas/watchlist/v0.1.0"

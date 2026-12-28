@@ -41,6 +41,13 @@ class AuthStore:
                 raise ValueError('认证数据库缺少签名密钥')
             self.signing_key = row[0]
 
+    def hub_secret(self):
+        with self.db() as db:
+            row = db.execute("SELECT value FROM metadata WHERE name='hub_secret'").fetchone()
+        if row is None or not isinstance(row[0], (bytes, bytearray)) or len(row[0]) != 32:
+            return None
+        return bytes(row[0])
+
     @contextmanager
     def db(self, write=False):
         db = sqlite3.connect(self.path.as_uri() + '?mode=rw', uri=True, timeout=10)

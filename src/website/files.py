@@ -11,8 +11,9 @@ MAX_DOCUMENT = 16 * 1024 * 1024
 
 
 class Files:
-    def __init__(self, root, roots=(), exact=(), secret=b''):
+    def __init__(self, root, roots=(), exact=(), secret=b'', base_path=''):
         self.root, self.roots, self.exact, self.secret = root, tuple(roots), set(exact), secret
+        self.base_path = base_path
 
     def check(self, rel):
         if not isinstance(rel, str) or '\\' in rel or '\x00' in rel:
@@ -81,4 +82,4 @@ class Files:
 
     def url(self, rel):
         from urllib.parse import urlencode
-        return '/read?' + urlencode({'path': rel, 'sig': self.sign(rel)})
+        return f'{self.base_path}/read?' + urlencode({'path': rel, 'sig': self.sign(rel)})

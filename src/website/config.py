@@ -2,11 +2,55 @@
 import json
 from pathlib import Path, PurePosixPath
 import re
+from urllib.parse import urlsplit
 
 from .network import NetworkPolicy
 
 
 BUSINESS = {'1财报', 'config', 'data', 'handbook', 'orch', 'records', 'output', 'schemas', 'src'}
+HUB_BASE_PATH = '/dayu'
+
+
+def gateway_origin(value):
+    if not isinstance(value, str) or not value or value.endswith('/'):
+        raise ValueError('gateway.allowed_origins 每项必须是不带尾随 / 的 http(s) origin')
+    if any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7f or c in '?#\\' for c in value):
+        raise ValueError('gateway.allowed_origins 不能含空白、控制字符、查询或片段')
+    try:
+        parts = urlsplit(value)
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError('gateway.allowed_origins 含无效端口或主机') from exc
+    if parts.scheme not in ('http', 'https') or not parts.netloc or not parts.hostname:
+        raise ValueError('gateway.allowed_origins 必须是 http:// 或 https:// origin')
+    if parts.username is not None or parts.password is not None or '@' in parts.netloc:
+        raise ValueError('gateway.allowed_origins 不能包含用户名或密码')
+    if parts.path or parts.query or parts.fragment or parts.netloc.endswith(':'):
+        raise ValueError('gateway.allowed_origins 只能包含 scheme、host 和可选端口')
+    if port is not None and not 1 <= port <= 65535:
+        raise ValueError('gateway.allowed_origins 端口无效')
+    return value
+
+
+def gateway_section(data):
+    section = data.get('gateway', {})
+    if not isinstance(section, dict):
+        raise ValueError('gateway 配置必须是对象')
+    if not set(section) <= {'enabled', 'base_path', 'allowed_origins'}:
+        raise ValueError('gateway 配置只支持 enabled、base_path、allowed_origins')
+    enabled = section.get('enabled', False)
+    if type(enabled) is not bool:
+        raise ValueError('gateway.enabled 必须为布尔值')
+    base_path = section.get('base_path', HUB_BASE_PATH)
+    if base_path != HUB_BASE_PATH:
+        raise ValueError('gateway.base_path 必须为 /dayu')
+    allowed = section.get('allowed_origins', [])
+    if not isinstance(allowed, list) or any(not isinstance(x, str) for x in allowed):
+        raise ValueError('gateway.allowed_origins 必须为字符串数组')
+    allowed = [gateway_origin(x) for x in allowed]
+    if enabled and not allowed:
+        raise ValueError('启用 gateway 时 allowed_origins 不能为空')
+    return {'enabled': enabled, 'base_path': base_path, 'allowed_origins': allowed}
 
 
 def relative(value):
@@ -36,6 +80,7 @@ class Settings:
         self.root = Path(root).resolve(strict=True)
         self.data = data
         self.network = NetworkPolicy(data)
+        self.gateway = gateway_section(data)
         self.contracts = Path(contracts) if contracts else self.root
         for section in ('watchlist', 'disclosure_plan'):
             relative(data[section]['path'])
@@ -89,6 +134,18 @@ class Settings:
 
     def path(self, section, key='path'):
         return self.root / self.data[section][key]
+
+    @property
+    def gateway_enabled(self):
+        return self.gateway['enabled']
+
+    @property
+    def base_path(self):
+        return self.gateway['base_path'] if self.gateway['enabled'] else ''
+
+    @property
+    def gateway_allowed_origins(self):
+        return list(self.gateway['allowed_origins'])
 
     @property
     def shared_watchlist(self):

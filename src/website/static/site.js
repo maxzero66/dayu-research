@@ -1,27 +1,41 @@
 'use strict';
 const $ = s => document.querySelector(s);
+const BASE = $('meta[name="base-path"]')?.content || '';
+const u = p => BASE + p;
 const csrf = $('meta[name="csrf-token"]').content;
+function safeNext(value) {
+  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//') || value.includes('\\')) return null;
+  if ([...value].some(c => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f)) return null;
+  try { return new URL(value, location.origin).origin === location.origin ? value : null; } catch (error) { return null; }
+}
+function hubLoginUrl() {
+  const current = safeNext(location.pathname + location.search);
+  return '/auth/login?next=' + encodeURIComponent(current || (BASE + '/'));
+}
 const el = (tag, text, cls) => { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; if (cls) n.className = cls; return n; };
 let noticeTimer;
 function notice(message) { const n = $('#notice'); n.textContent = message; n.hidden = false; clearTimeout(noticeTimer); noticeTimer = setTimeout(() => { n.hidden = true; }, 7000); }
 async function api(url, value) {
   const options = value === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json','X-CSRF-Token':csrf}, body:JSON.stringify(value)};
   const response = await fetch(url, options); const data = await response.json();
-  if (!response.ok) { if(response.status===401 && url!=='/login') location.href='/login'; throw new Error(data.error || '请求失败'); }
+  if (!response.ok) {
+    if (response.status === 401 && url !== u('/login')) location.href = BASE !== '' ? hubLoginUrl() : u('/login');
+    throw new Error(data.error || '请求失败');
+  }
   return data;
 }
 function guard(fn) { return async event => { try { await fn(event); } catch(error) { notice(error.message); } }; }
 document.querySelectorAll('[data-close]').forEach(n => n.addEventListener('click', () => n.closest('dialog').close()));
-$('#logout')?.addEventListener('click', guard(async () => { await api('/api/logout',{}); location.href='/login'; }));
+$('#logout')?.addEventListener('click', guard(async () => { await api(u('/api/logout'),{}); location.href=u('/login'); }));
 document.querySelectorAll('[data-password-toggle]').forEach(button=>button.addEventListener('click',()=>{const input=document.getElementById(button.dataset.passwordToggle);const visible=input.type==='password';input.type=visible?'text':'password';const label=visible?'隐藏密码':'显示密码';button.setAttribute('aria-label',label);button.title=label;button.setAttribute('aria-pressed',String(visible));}));
 $('#password-open')?.addEventListener('click',()=>{$('#password-form').reset();$('#password-dialog').showModal();});
 const tocToggle=$('.toc-toggle');
 tocToggle?.addEventListener('click',()=>tocToggle.setAttribute('aria-expanded',String(tocToggle.getAttribute('aria-expanded')!=='true')));
 $('.toc-links')?.addEventListener('click',event=>{if(event.target.closest('a[href^="#"]')&&matchMedia('(max-width:800px)').matches)tocToggle.setAttribute('aria-expanded','false');});
-$('#password-form')?.addEventListener('submit',guard(async e=>{e.preventDefault();const f=e.target.elements;if(f.new_password.value!==f.confirmation.value)throw new Error('两次输入的新密码不一致');const submit=e.target.querySelector('[type="submit"]');submit.disabled=true;try{await api('/api/password',{current_password:f.current_password.value,new_password:f.new_password.value,confirmation:f.confirmation.value});f.current_password.value=f.new_password.value=f.confirmation.value='';location.href='/login?password=changed';}finally{submit.disabled=false;}}));
+$('#password-form')?.addEventListener('submit',guard(async e=>{e.preventDefault();const f=e.target.elements;if(f.new_password.value!==f.confirmation.value)throw new Error('两次输入的新密码不一致');const submit=e.target.querySelector('[type="submit"]');submit.disabled=true;try{await api(u('/api/password'),{current_password:f.current_password.value,new_password:f.new_password.value,confirmation:f.confirmation.value});f.current_password.value=f.new_password.value=f.confirmation.value='';location.href=u('/login?password=changed');}finally{submit.disabled=false;}}));
 if ($('#login-form')) {
   if(new URLSearchParams(location.search).get('password')==='changed')$('#login-note').textContent='密码已修改，请重新登录。';
-  $('#login-form').addEventListener('submit',guard(async e => {e.preventDefault();const f=e.target.elements,submit=e.target.querySelector('[type="submit"]');submit.disabled=true;try{await api('/login',{username:f.username.value,password:f.password.value});f.password.value='';location.href='/';}finally{submit.disabled=false;}}));
+  $('#login-form').addEventListener('submit',guard(async e => {e.preventDefault();const f=e.target.elements,submit=e.target.querySelector('[type="submit"]');submit.disabled=true;try{await api(u('/login'),{username:f.username.value,password:f.password.value});f.password.value='';location.href=safeNext(new URLSearchParams(location.search).get('next')) || u('/');}finally{submit.disabled=false;}}));
 }
 if ($('#content')) {
   let page='stocks', data=[], watchVersion='', taskData, stocksEnabled=true, editingTask=null, currentJob=null, activeCompany=null, parentId=null;
@@ -29,6 +43,12 @@ if ($('#content')) {
   let runDrafts={}, runProtocol=null, runCompany=null;
   let runningTask=null;
   const names={activities:'公司活动',stocks:'股票列表',news:'自选股新闻',reports:'研究报告',plan:'财报日历',jobs:'执行记录',tasks:'调度任务',transcript:'电话会跨季度脉络'};
+  const initialParams=new URLSearchParams(location.search);
+  const requestedView=initialParams.get('view');
+  const initialView=requestedView && Object.prototype.hasOwnProperty.call(names,requestedView) ? requestedView : 'stocks';
+  const requestedCompany=initialParams.get('company');
+  const initialCompany=(initialView==='reports'||initialView==='transcript') && requestedCompany ? requestedCompany : null;
+  let pendingOpen=initialParams.get('open') || null;
   const notes={activities:'活动日期按举办地，资料新增日按北京时间。选择缺篇或旧版制作本地网页。',stocks:'新登记公司自动纳入自选股新闻和公开活动资料收集。启停不影响财报下载。',news:'按信息截止日期分组，无法识别时按批次日期归档。列表时间为北京时间。',reports:'阅读业绩摘要、公司定性分析和估值报告。',plan:'按公司和实际财务期间汇总，日期采用官方公布的当地日期。可展开查看业绩公告或发布活动的依据。',jobs:'关闭网页不会取消任务。“运行结束”只表示执行进程已结束，交付结果和缺口请查看详情。',tasks:'由原调度 Agent 处理请求。维护是否生效、手动请求是否受理，请查看“执行记录”。',transcript:'按观察区间查看管理层的说法、行动与结果。如有季度总结，可从报告正文链接打开。'};
   const states={queued:'等待执行',running:'执行中',finished:'运行结束',failed:'失败',interrupted:'已中断，需核对',interrupted_checked:'中断已核对',dispatching:'正在投递',submitted:'已投递，待回执',unknown:'结果未核清',applied:'已生效',needs_input:'待补充'};
   const jobState=job=>job.payload.action==='schedule'&&job.payload.operation==='run'&&job.status==='applied'?'手动请求已受理':(states[job.status]??job.status);
@@ -151,7 +171,7 @@ if ($('#content')) {
       bar.append(clear,start);
       update();
     }else bar.append(el('span','尚未登记活动双语协议，仅供阅读。','muted'));
-    if(data.some(r=>r.page))bar.append(activityLink('活动报告库 ↗','/public-events/index.html'));
+    if(data.some(r=>r.page))bar.append(activityLink('活动报告库 ↗',u('/public-events/index.html')));
     content.append(bar);
     if(!rows.length){content.append(el('p','没有匹配的活动。','empty'));return;}
     content.append(table(['公司 / 活动日期','场次 / 资料','活动网页'],rows.map(r=>{
@@ -177,7 +197,7 @@ if ($('#content')) {
       event.append(detail);
       const actions=el('div',undefined,'activity-actions');
       actions.append(el('span',r.status,'status'));
-      if(r.page)actions.append(activityLink(r.status==='旧版'?'阅读旧版':'阅读 ↗','/public-events/'+encodeURIComponent(r.page)));
+      if(r.page)actions.append(activityLink(r.status==='旧版'?'阅读旧版':'阅读 ↗',u('/public-events/'+encodeURIComponent(r.page))));
       if(canMake)actions.append(button(r.status==='缺篇'?'制作活动网页':'更新活动网页',()=>openRun('activity',null,null,[r])));
       if(r.reason)actions.append(el('span',r.reason,'muted'));
       return [company,event,actions];
@@ -244,8 +264,8 @@ if ($('#content')) {
     document.querySelectorAll('[data-page]').forEach(n=>n.setAttribute('aria-current',n.dataset.page===target?'page':'false'));
     $('#content').replaceChildren(el('p','正在读取…','empty'));
     try {
-      const routes={activities:'/api/activities',stocks:stocksEnabled?'/api/companies':'/api/companies?enabled=false',plan:'/api/plan',jobs:'/api/jobs',tasks:'/api/tasks'};
-      const value=await api(routes[target]??('/api/documents/'+target+(company?'?company='+encodeURIComponent(company):'')));
+      const routes={activities:u('/api/activities'),stocks:stocksEnabled?u('/api/companies'):u('/api/companies?enabled=false'),plan:u('/api/plan'),jobs:u('/api/jobs'),tasks:u('/api/tasks')};
+      const value=await api(routes[target]??u('/api/documents/'+target+(company?'?company='+encodeURIComponent(company):'')));
       if(generation!==loadGeneration)return;
       if(target==='stocks'){
         data=value.value.companies;
@@ -264,13 +284,14 @@ if ($('#content')) {
       else if(target==='jobs'){data=value;configureFilters([...new Set(data.map(jobState))]);}
       else if(target==='tasks'){taskData=value;data=value.items;configureFilters([]);}
       else {data=value;configureFilters([]);}
+      if(activeCompany)$('#page-note').textContent+=' 当前按公司筛选：'+activeCompany+'，点左侧栏目可查看全部。';
       setViewState('ready');show();
     } catch(error){if(generation!==loadGeneration)return;setViewState('error');data=[];$('#content').replaceChildren(el('p',error.message,'error'));}
   }
   async function toggleCompany(company, version) {
     const action = company.enabled ? '停用' : '重新启用';
     if(!confirm('确认'+action+'“'+company.display_name+'”的自选股新闻和公开活动资料收集？从下一轮生效，已开始的任务和财报下载不受影响。'))return;
-    await api('/api/companies',{name:company.company_id,enabled:!company.enabled,version});
+    await api(u('/api/companies'),{name:company.company_id,enabled:!company.enabled,version});
     notice('已'+action+'“'+company.display_name+'”');
     if(page==='stocks')await load('stocks');
   }
@@ -283,7 +304,7 @@ if ($('#content')) {
     requestId=[hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
     submittedPayload=null;
   }
-  async function submitJob(payload){const serialized=JSON.stringify(payload);if(submittedPayload && submittedPayload!==serialized){beginRequest();payload.id=requestId;}submittedPayload=JSON.stringify(payload);await api('/api/jobs',payload);}
+  async function submitJob(payload){const serialized=JSON.stringify(payload);if(submittedPayload && submittedPayload!==serialized){beginRequest();payload.id=requestId;}submittedPayload=JSON.stringify(payload);await api(u('/api/jobs'),payload);}
   function initialRunPrompt(company){
     if (!company) return '';
     const securities = company.securities.map(s => s.market + ':' + s.ticker).join('、');
@@ -423,18 +444,47 @@ if ($('#content')) {
     }
     if(job.payload.activities)n.append(el('pre',job.payload.activities.map(activityLabel).join('\n')));
     const prompt=el('details');prompt.append(el('summary','本次输入'),el('pre',job.payload.prompt??job.payload.definition??manualInput(job.payload)));n.append(prompt);
-    if(job.status==='interrupted')n.append(button('确认原执行已结束',async()=>{if(!confirm('请先核对原执行进程已经结束，且已记录其实际副作用。确认后才恢复后续队列；不会重派原请求。'))return;await api('/api/jobs/'+job.id+'/reconcile',{confirmed:true});$('#job-dialog').close();await load('jobs');}));
+    if(job.status==='interrupted')n.append(button('确认原执行已结束',async()=>{if(!confirm('请先核对原执行进程已经结束，且已记录其实际副作用。确认后才恢复后续队列；不会重派原请求。'))return;await api(u('/api/jobs/'+job.id+'/reconcile'),{confirmed:true});$('#job-dialog').close();await load('jobs');}));
     if(execute&&['finished','failed','interrupted_checked'].includes(job.status))n.append(button('补充 / 继续',()=>{$('#job-dialog').close();openRun(job.payload.protocol,null,job);}));
     const logs=el('div',undefined,'log-actions');logs.id='job-log-actions';
     for(const channel of ['stdout','stderr','events.jsonl','runtime.stderr'])logs.append(button('查看 '+channel,()=>loadLog(job.id,channel),'log-button'));
     n.append(logs);$('#job-dialog').showModal();
   }
-  async function loadLog(id,channel){let offset=0;const pre=el('pre','');$('#job-content').append(pre);for(;;){const value=await api('/api/jobs/'+id+'/log?channel='+channel+'&offset='+offset);pre.textContent+=value.text;offset=value.next_offset;if(value.eof)break;}}
-  document.querySelectorAll('[data-page]').forEach(n=>n.addEventListener('click',()=>load(n.dataset.page)));
+  async function loadLog(id,channel){let offset=0;const pre=el('pre','');$('#job-content').append(pre);for(;;){const value=await api(u('/api/jobs/'+id+'/log?channel='+channel+'&offset='+offset));pre.textContent+=value.text;offset=value.next_offset;if(value.eof)break;}}
+  document.querySelectorAll('[data-page]').forEach(n=>n.addEventListener('click',()=>{
+    load(n.dataset.page,null);
+    history.replaceState(null,'',u('/')+'?view='+n.dataset.page);
+  }));
   $('#refresh').addEventListener('click',()=>load());$('#search').addEventListener('input',show);$('#filter').addEventListener('change',()=>{
     if(page!=='stocks')return show();
     stocksEnabled=$('#filter').value==='enabled';
     load('stocks');
   });
-  load();
+  async function findOpenDocument(open, currentData) {
+    if (typeof open !== 'string' || !open.endsWith('.md')) return null;
+    const matches = list => Array.isArray(list) ? list.find(item => item && typeof item.path === 'string' && item.path === open && item.path.endsWith('.md')) : null;
+    let found = (page === 'reports' || page === 'transcript') ? matches(currentData) : null;
+    if (found) return found;
+    for (const kind of ['reports', 'transcript']) {
+      try {
+        found = matches(await api(u('/api/documents/' + kind)));
+        if (found) return found;
+      } catch (error) { /* try the next document list */ }
+    }
+    return null;
+  }
+  async function handleOpen(open) {
+    pendingOpen = null;
+    const found = await findOpenDocument(open, data);
+    const params = new URLSearchParams(location.search);
+    params.delete('open');
+    const query = params.toString();
+    history.replaceState(null, '', u('/') + (query ? '?' + query : ''));
+    if (found) { window.location.assign(found.url); return; }
+    notice('未找到对应的文档，已停留在当前页面。');
+  }
+  (async () => {
+    await load(initialView, initialCompany);
+    if (pendingOpen) await handleOpen(pendingOpen);
+  })();
 }

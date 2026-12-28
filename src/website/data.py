@@ -70,8 +70,8 @@ class Repository:
         self.settings = settings
         self.watch_contract = contract(settings, 'watchlist')
         self.plan_contract = contract(settings, 'disclosure_plan')
-        self.files = Files(settings.root, settings.public_roots, [settings.data['disclosure_plan']['path']], secret)
-        self.config_files = Files(settings.root, exact=[settings.data['watchlist']['path']])
+        self.files = Files(settings.root, settings.public_roots, [settings.data['disclosure_plan']['path']], secret, base_path=settings.base_path)
+        self.config_files = Files(settings.root, exact=[settings.data['watchlist']['path']], base_path=settings.base_path)
 
     def _scope(self):
         try:

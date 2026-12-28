@@ -2,10 +2,12 @@
 import base64
 import hashlib
 import hmac
+import logging
 import os
 import re
+import time
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse, RedirectResponse
@@ -16,6 +18,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .data import Conflict, Repository
 from .files import Files
+from .network import address
 from .render import render_markdown
 from .auth import SESSION_SECONDS
 
@@ -69,37 +72,138 @@ def report_policy(template):
             "media-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
 
 
+HUB_HEADERS = ('x-hub-user', 'x-hub-exp', 'x-hub-csrf', 'x-hub-origin', 'x-hub-prefix', 'x-hub-sig')
+HUB_BLOCKED_POSTS = ('/login', '/api/logout', '/api/password')
+
+
+class HubAuthFailure(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+def hub_peer_loopback(peer):
+    try:
+        return address(peer).is_loopback
+    except (ValueError, TypeError):
+        return False
+
+
+def hub_header_value(value):
+    return isinstance(value, str) and value != '' and not any(ord(c) < 0x20 or ord(c) == 0x7f for c in value)
+
+
+def safe_next(value):
+    if not isinstance(value, str) or not value.startswith('/') or value.startswith('//') or '\\' in value:
+        return None
+    if any(ord(c) < 0x20 or ord(c) == 0x7f for c in value):
+        return None
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return None
+    if parts.scheme or parts.netloc:
+        return None
+    return value
+
+
+def verify_hub(headers, peer, secret, allowed_origins, expected_prefix, now=None):
+    if not hub_peer_loopback(peer):
+        raise HubAuthFailure(403, '统一网关请求必须来自本机回环地址')
+    values = []
+    for name in HUB_HEADERS:
+        entries = headers.getlist(name)
+        if len(entries) != 1 or not hub_header_value(entries[0]):
+            raise HubAuthFailure(401, '统一网关身份头不完整')
+        values.append(entries[0])
+    user, exp_text, csrf, origin, prefix, signature = values
+    if not re.fullmatch(r'-?[0-9]{1,20}', exp_text):
+        raise HubAuthFailure(401, '统一网关身份头已过期')
+    exp = int(exp_text)
+    current = int(time.time() if now is None else now)
+    if not current - 30 <= exp <= current + 120:
+        raise HubAuthFailure(401, '统一网关身份头已过期')
+    if origin not in allowed_origins or prefix != expected_prefix:
+        raise HubAuthFailure(403, '统一网关来源不在允许范围内')
+    if headers.getlist('host') != [urlsplit(origin).netloc]:
+        raise HubAuthFailure(403, '访问主机与统一网关来源不匹配')
+    if not isinstance(secret, (bytes, bytearray)) or len(secret) != 32:
+        raise HubAuthFailure(401, '统一网关密钥尚未配置')
+    message = f'{user}\n{exp_text}\n{csrf}\n{origin}\n{prefix}'.encode('utf-8')
+    expected = hmac.new(bytes(secret), message, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected.encode('ascii'), signature.encode('utf-8')):
+        raise HubAuthFailure(401, '统一网关签名校验失败')
+    return {'account': {'username': user, 'id': 0, 'csrf': csrf}, 'origin': origin}
+
+
 def create_app(settings, auth, client, port=8765):
     application = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     templates = Environment(loader=FileSystemLoader(Path(__file__).parent / 'templates'), autoescape=select_autoescape())
     repository = Repository(settings, auth.signing_key, client)
     library_dir = 'output/web/public-events'
-    library_files = Files(settings.root, [library_dir])
+    library_files = Files(settings.root, [library_dir], base_path=settings.base_path)
     activity_sources = {}
+    hub_secret = auth.hub_secret() if settings.gateway_enabled else None
+    if settings.gateway_enabled and hub_secret is None:
+        logging.getLogger(__name__).warning('gateway.enabled 已开启但认证数据库缺少 32 字节 hub_secret，所有统一网关请求将被拒绝')
+
+    def app_url(path):
+        return settings.base_path + path
 
     def page(name, request, **context):
         account = request.state.account
-        return HTMLResponse(templates.get_template(name).render(csrf=account['csrf'] if account else '', account=account, **context))
+        hub_shell = bool(settings.gateway_enabled and account)
+        return HTMLResponse(templates.get_template(name).render(
+            csrf=account['csrf'] if account else '', account=account,
+            base_path=settings.base_path, hub_shell=hub_shell, **context))
 
     @application.middleware('http')
     async def boundary(request, call_next):
         if not request.client or not settings.network.permits_peer(request.client.host):
             return JSONResponse({'error': '访问来源不在允许网段'}, status_code=403)
-        origin = settings.network.origin(request.scope, request.headers, port)
-        if origin is None:
-            return JSONResponse({'error': '不允许的访问主机'}, status_code=403)
-        account = await run_in_threadpool(auth.session, request.cookies.get('research_session', ''))
+        hub_principal = False
+        hub_origin = None
+        if settings.gateway_enabled:
+            if 'x-hub-sig' in request.headers:
+                try:
+                    principal = verify_hub(request.headers, request.client.host, hub_secret,
+                                           settings.gateway_allowed_origins, settings.base_path)
+                except HubAuthFailure as failure:
+                    return JSONResponse({'error': failure.message}, status_code=failure.status)
+                account = principal['account']
+                hub_principal, hub_origin = True, principal['origin']
+                origin = hub_origin
+                request.state.hub_origin = hub_origin
+            else:
+                if not hub_peer_loopback(request.client.host):
+                    return JSONResponse({'error': '请通过统一网关访问'}, status_code=403)
+                origin = settings.network.origin(request.scope, request.headers, port)
+                if origin is None:
+                    return JSONResponse({'error': '不允许的访问主机'}, status_code=403)
+                account = await run_in_threadpool(auth.session, request.cookies.get('research_session', ''))
+        else:
+            origin = settings.network.origin(request.scope, request.headers, port)
+            if origin is None:
+                return JSONResponse({'error': '不允许的访问主机'}, status_code=403)
+            account = await run_in_threadpool(auth.session, request.cookies.get('research_session', ''))
         request.state.account = account
+        request.state.hub_origin = hub_origin
         if request.method not in ('GET', 'HEAD', 'OPTIONS'):
             length = request.headers.get('content-length', '')
             if not length.isdigit() or int(length) > 200000:
                 return JSONResponse({'error': '请求过大或缺少长度'}, status_code=413)
             if request.headers.getlist('origin') != [origin] or request.headers.get('content-type', '').split(';')[0] != 'application/json':
                 return JSONResponse({'error': '只接受本站 JSON 操作'}, status_code=403)
-            if request.url.path != '/login' and account and not hmac.compare_digest(request.headers.get('x-csrf-token', ''), account['csrf']):
+            if hub_principal:
+                if not hmac.compare_digest(request.headers.get('x-csrf-token', ''), account['csrf']):
+                    return JSONResponse({'error': '操作校验失败，请刷新页面'}, status_code=403)
+                if request.url.path in HUB_BLOCKED_POSTS:
+                    return JSONResponse({'error': '该操作由统一网关处理'}, status_code=403)
+            elif request.url.path != '/login' and account and not hmac.compare_digest(request.headers.get('x-csrf-token', ''), account['csrf']):
                 return JSONResponse({'error': '操作校验失败，请刷新页面'}, status_code=403)
         if request.url.path not in ('/login',) and not request.url.path.startswith('/static/') and not account:
-            response = JSONResponse({'error': '请先登录'}, status_code=401) if request.url.path.startswith('/api/') else RedirectResponse('/login', status_code=303)
+            response = JSONResponse({'error': '请先登录'}, status_code=401) if request.url.path.startswith('/api/') else RedirectResponse(app_url('/login'), status_code=303)
         else:
             response = await call_next(request)
         response.headers.setdefault('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
@@ -115,6 +219,9 @@ def create_app(settings, auth, client, port=8765):
 
     @application.get('/login')
     def login_page(request: Request):
+        if request.state.hub_origin:
+            target = safe_next(request.query_params.get('next')) or app_url('/')
+            return RedirectResponse('/auth/login?next=' + quote(target), status_code=303)
         return page('login.html', request)
 
     @application.post('/login')
@@ -180,7 +287,7 @@ def create_app(settings, auth, client, port=8765):
                 except ValueError:
                     continue
                 sources[signature] = path
-                material['url'] = '/activity-source/' + signature
+                material['url'] = app_url('/activity-source/' + signature)
         activity_sources = sources
         return data
 

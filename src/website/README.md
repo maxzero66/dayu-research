@@ -195,6 +195,20 @@ website.json 中的路径及协议登记、网站代码、共享选择器及其�
 
 安装器将代码、schema/完整校验器、业务配置和策略冻结到 `output/web/research/release-*`，生成三个独立启动脚本。脚本先进入各自 Seatbelt，再启动 Python；正常启动不在无沙箱父进程加载 `src/` 下的可写业务代码。`.website-control/` 不在业务写入范围内，仅专用状态/临时目录可写。不要从服务或 Agent 内运行安装器，也不要让其他自动程序无审核地执行安装；重新安装是可信操作。
 
+## 统一网关（invest-hub）适配
+
+`config/website.json` 可增加顶层可选 `gateway`，样例同步在 `config/website.sample.json`：
+
+```json
+"gateway": {
+  "enabled": false,
+  "base_path": "/dayu",
+  "allowed_origins": []
+}
+```
+
+缺省时网关适配关闭，路径、重定向、模板和原生登录行为与旧版完全一致。`enabled` 必须为布尔值；`base_path` 固定为 `/dayu`；`allowed_origins` 为不带尾随 `/` 的 `http://` 或 `https://` origin 列表，启用时不能为空。开启后站内链接与 `Files.url()` 统一带 `/dayu` 前缀，网关转发时剥掉该前缀再交给 Web。Web 只信任来自回环地址、带完整 `X-Hub-User`、`X-Hub-Exp`、`X-Hub-Csrf`、`X-Hub-Origin`、`X-Hub-Prefix`、`X-Hub-Sig` 头且通过 HMAC-SHA256 校验的请求；共享密钥存放在 `.website-control` 认证库 `metadata` 表的 `hub_secret`（32 字节原始值），不存在或长度不对时拒绝所有网关请求（fail closed）。不要在配置、文档或仓库中写入任何真实密钥。开启后 `POST /login`、`POST /api/logout`、`POST /api/password` 由统一网关接管，对带有效网关身份的请求返回 403；`GET /login` 在有网关身份时跳转 `/auth/login`。回环直连且不带网关头的流量保留原生登录作为应急入口。
+
 ## 常见访问问题
 
 先检查登录页：
