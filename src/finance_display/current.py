@@ -12,7 +12,7 @@ def guard_outputs(outputs, source=None, project=None):
     used={str(Path(source).resolve()).casefold()} if source else set()
     roots={Path(project).resolve(),Path(__file__).resolve().parents[2]} if project else {Path(__file__).resolve().parents[2]}
     if source:
-        roots.update(p.parent for p in Path(source).resolve().parents if p.name=='data')
+        roots.update(p.parent for p in Path(source).resolve().parents if p.name=='data' and p.parent!=p.parent.parent)
     for output in outputs:
         if output is None:continue
         path=Path(output).resolve()
