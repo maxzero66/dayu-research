@@ -135,6 +135,15 @@ def expand(table,series,mapping,first,last,requested,normal=None,cash_comparison
         return recover(table,key,refs[0],refs[1:],source['period'],
                        dict(state='comparable',basis=source['basis'],evidence_groups=[gid]))
 
+    def no_disclosed_amount(ref):
+        """Only verified non-point disclosures justify issuer growth fallback."""
+        cell = table.cells[ref]
+        if cell.get('reason') in ('non_numeric', 'reported_range'):
+            return True
+        blocked = cell.get('blocked')
+        return (cell.get('reason') == 'input_pending' and bool(blocked)
+                and all(no_disclosed_amount(r) for r in blocked))
+
     def comparison(mid, version, ps, operands, pair):
         if not pair:
             return scope(mid,ps,version)
@@ -487,11 +496,11 @@ def expand(table,series,mapping,first,last,requested,normal=None,cash_comparison
                     if growth_source and version=='reported':
                         b=mapping['bindings'][growth_source['binding_id']]
                         source=series[(b['metric'],version,b['period']['start'],b['period']['end'],b['variant'])]
-                        if (table.cells[key]['reason'] in ('input_pending','scope_pending') and table.cells[source]['value'] is not None
+                        if (qual['state']=='comparable' and no_disclosed_amount(key) and table.cells[source]['value'] is not None
                                 and (table.cells[base]['value'] is None or Decimal(table.cells[base]['value'])>0)):
                             original=key;key=table.formula(key+'|issuer','reference',[source],period=table.cells[current]['period'])
                             table.cells[key].update(comparison_period=table.cells[base]['period'],amount_path=original,
-                                detail='公司按这两个实际期间披露的同比，保留原披露精度。金额路径待核：'+table.cells[original]['detail'])
+                                detail='公司按这两个实际期间披露的同比，保留原披露精度。金额路径缺少点值：'+table.cells[original]['detail'])
                         else:
                             table.cells[key]['issuer_growth_reference']=source
                     if mid in ('capex','fcf') and cash_comparisons:

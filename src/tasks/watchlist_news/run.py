@@ -129,6 +129,9 @@ def _initialize(base, snapshot, sources, cutoff, triggers, timezone, output_base
         _check_coverage_cutoff(old, cutoff_utc)
         last = old.get('last_successful_coverage_end')
         start = dt(last) - timedelta(hours=2) if last and old.get('enabled', True) else initial_start
+        unresolved = state.get('research', {}).get('identity_gaps', {}).get(company.get('name'))
+        if unresolved:
+            start = min(start, dt(unresolved))
         for gap in old.get('pending_gaps', []):
             start = min(start, dt(gap['window_start']))
         if start > cutoff_dt:
@@ -194,8 +197,11 @@ def _project_cancellation(base, meta):
         if sha(snapshot) != meta['watchlist_sha256']:
             raise ValueError('公司范围快照已改变')
         for company in read(snapshot)['companies']:
-            if company.get('name') and company['enabled']:
-                history.setdefault(company['company_id'], {})['registry_name'] = company['name']
+            cid = company['company_id']
+            if not company['enabled'] and cid in history:
+                history[cid]['enabled'] = False
+            elif company.get('name') and company['enabled']:
+                history.setdefault(cid, {})['registry_name'] = company['name']
     for cid, window in meta['windows'].items():
         gaps = history.setdefault(cid, {}).setdefault('pending_gaps', [])
         if not any(gap.get('run_id') == meta['run_id'] for gap in gaps):
@@ -301,8 +307,13 @@ def validate(run, meta, review):
                 if not start <= dt(pub) <= end:
                     raise ValueError('原页发布时间不在窗口；旧闻新进展须提供新来源日期')
             elif precision == 'day':
-                day = dt(pub).astimezone(ZoneInfo(meta['timezone'])).date()
-                if not start.astimezone(ZoneInfo(meta['timezone'])).date() <= day <= end.astimezone(ZoneInfo(meta['timezone'])).date():
+                # A date covers the source's calendar day, not the task date of its midnight.
+                marker = dt(pub)
+                zone = ZoneInfo(event['date_timezone']) if event.get('date_timezone') else marker.tzinfo
+                day = marker.date()
+                if marker.astimezone(zone).date() != day:
+                    raise ValueError('原页标注日期与解释时区不符')
+                if not start.astimezone(zone).date() <= day <= end.astimezone(zone).date():
                     raise ValueError('原页日期不在窗口')
                 if '时刻未知' not in event['date_basis']:
                     raise ValueError('日期粒度必须显式声明时刻未知')
@@ -316,16 +327,15 @@ def validate(run, meta, review):
                 s.get('date_evidence', {}).get('status') == 'unknown' or s.get('published_raw') == '未知'
                 for s in event['sources']):
             raise ValueError('全部原页日期未知，只能列为未核实线索')
-        if (pub and precision == 'day' and day == end.astimezone(ZoneInfo(meta['timezone'])).date()
-                and event['verification'] != '未核实线索'):
+        if pub and precision == 'day' and event['verification'] != '未核实线索':
             if event.get('public_by'):
                 require_text(event, ('public_by_basis',))
                 upper = dt(event['public_by'])
-                if upper > end or upper.astimezone(ZoneInfo(meta['timezone'])).date() != day:
+                if upper > end or upper.astimezone(zone).date() != day:
                     raise ValueError('事件公开上界须在标注日期内且不晚于截止时刻')
-            elif not all(s.get('retrieved_at') and dt(s['retrieved_at']) <= end
-                         and dt(s['retrieved_at']).astimezone(ZoneInfo(meta['timezone'])).date()==day
-                         for s in event['sources']):
+            elif day == end.astimezone(zone).date() and not all(
+                    s.get('retrieved_at') and dt(s['retrieved_at']) <= end
+                    and dt(s['retrieved_at']).astimezone(zone).date() == day for s in event['sources']):
                 raise ValueError('同日时刻未知须核定公开上界，否则保留未核实线索和公司缺口')
         for source in event['sources']:
             require_text(source, ('source_id', 'provider', 'title', 'url', 'published_raw', 'retrieved_at',
@@ -389,21 +399,31 @@ def finalize(run):
             raise ValueError('本轮写前研究状态与现有记录不符，先核对防重依据')
     if prior is None and (projected is not None or (Path(meta['output_dir']) / '自选股新闻汇总.md').exists()):
         raise ValueError('本轮已有结果但缺少原审核，不能重新推进覆盖')
-    companies = [c for c in read(run / 'originals/watchlist.json')['companies'] if c.get('enabled') is True]
+    scope = read(run / 'originals/watchlist.json')
+    companies = [c for c in scope['companies'] if c.get('enabled') is True]
+    conflicts = scope.get('identity_conflicts', [])
+    blocked = sum(c['enabled'] for c in conflicts)
     output = Path(meta['output_dir'])
     output.mkdir(parents=True, exist_ok=True)
     by_company = {c['company_id']: [e for e in review['events'] if e['company_id'] == c['company_id']] for c in companies}
     research = state.setdefault('research', {})
     history = research.setdefault('companies', {})
-    all_companies = read(run / 'originals/watchlist.json')['companies']
+    all_companies = scope['companies']
+    unresolved = {cid for c in conflicts for cid in c['candidate_ids']}
+    for c in conflicts:
+        if c['enabled']:
+            research.setdefault('identity_gaps', {}).setdefault(
+                c['name'], (dt(meta['cutoff']) - timedelta(hours=24)).isoformat())
     enabled_ids = set(meta['windows'])
-    for cid in set(history) | {c['company_id'] for c in all_companies}:
+    for cid in (set(history) - unresolved) | {c['company_id'] for c in all_companies}:
         history.setdefault(cid, {})['enabled'] = cid in enabled_ids
     for company in all_companies:
         if 'name' in company:
             history[company['company_id']]['registry_name'] = company['name']
     for company in companies:
         cid = company['company_id']
+        # The resolved company's window now owns this gap, even on partial completion.
+        research.get('identity_gaps', {}).pop(company.get('name'), None)
         checked, events = review['companies'][cid], by_company[cid]
         old = history.setdefault(cid, {})
         _check_coverage_cutoff(old, dt(meta['cutoff']))
@@ -453,10 +473,11 @@ def finalize(run):
     from digest import publish
     publish(run, output, companies, {cid for cid, events in by_company.items() if events},
             meta['cutoff'], {cid: checked['status'] for cid, checked in review['companies'].items()},
-            inside(run, review['audit_path']), review['events'])
+            inside(run, review['audit_path']), review['events'], blocked=blocked)
     completed = sum(c['status'] == 'completed_with_stated_scope' for c in review['companies'].values())
-    result = dict(research_status='completed' if completed == len(companies) else 'completed_with_gaps',
-                  completed=completed, total=len(companies), partial=len(companies)-completed,
+    total = len(companies) + blocked
+    result = dict(research_status='completed' if completed == total else 'completed_with_gaps',
+                  completed=completed, total=total, partial=total-completed,
                   major_news_companies=sum(any(e['major'] for e in es) for es in by_company.values()),
                   summary_path=str(output / '自选股新闻汇总.md'), cutoff=meta['cutoff'], notification_status='pending',
                   scheduled_triggers=meta['scheduled_triggers'])

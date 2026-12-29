@@ -26,7 +26,7 @@
 
 ### 股东大会累计清单
 
-按[清单契约](../../../schemas/shareholder-meeting-catalog/v1.0.0/README.md)维护 `output/股东大会.json` 和 `output/股东大会.md`。以当前 JSON 及其 SHA-256 为基线，按场次 ID 合并本轮核定的变更，完整候选放在 `orch/workpapers/<run_id>/`。复用[共用清单模块](../material_catalog.py)，在项目根执行。仅在有变化时用第一条，交付方和调度父端分别用第二条核验。
+核准整表读取权限后按[清单契约](../../../schemas/shareholder-meeting-catalog/v1.0.0/README.md)维护 `output/股东大会.json` 和 `output/股东大会.md`。以当前 JSON 及其 SHA-256 为基线，按场次 ID 合并本轮核定的变更，完整候选放在 `orch/workpapers/<run_id>/`。复用[共用清单模块](../material_catalog.py)，在项目根执行。仅在有变化时用第一条，交付方和调度父端分别用第二条核验。
 
 ```sh
 .venv/bin/python -m src.tasks.financial_reports.meeting_catalog --publish "$candidate" --base-sha256 "$base_sha256"
@@ -34,6 +34,24 @@
 ```
 
 返回两份哈希、公司、场次、资料和链接数。确认从未交付且两份均不存在才用 `new`。冲突先重读核差，禁止只换哈希重提。中断时核对原候选、现有版本和原审核，已写完仅核验。仅 Markdown 已切换且旧 JSON 基线未变时用原候选完成 JSON，初次写入中断用已核同版 Markdown 哈希。其余差异先查明，已有文件缺失不自动重建。清单维护不改变实际查源时间、跟进截止或调度水位。
+
+#### 历史场次移交
+
+仅当用户明确指定将公开活动 JSON 已收录的某场股东大会移入本清单时，由财报任务执行。先核原始指令、两份跟进的同一 ID 或唯一 `ir_event_id` 关联、主体、会议性质、实际召开日及资料验收。按[下载协议](../../../handbook/财报下载.md#年度股东大会与临时股东大会)核准公司治理目录中的同版材料，切换前保留旧路径可核。新资料另按正常流程提交。普通线索交接、补件和选篇不调用移交。
+
+在 `records/reviews/<任务ID>/` 保留本场移交依据 JSON，逐项核实下列字段。程序只核输入及版本，执行者负责核对实际授权。
+
+- `user_instruction` 保存明确指定本场移交的用户原话。`public_sha256`、`meetings_sha256` 填两份已核清单的 JSON 哈希。仅在股东大会清单确属全新时，其基线可用 `new`。
+- `public_event` 为原清单该场完整条目，`meeting_event` 为按[股东大会契约](../../../schemas/shareholder-meeting-catalog/v1.0.0/README.md)核定的目标条目，`review_paths` 含本依据路径。保持原 ID、主体、已知召开日、资料新增日、阅读稿及录音配对和附件版本。原中英对照及历史审核沿原条目留存。
+- `updated_on` 填本次清单更新日。核对移交后两表摘要和注记，需修订时分别在 `public`、`meetings` 对象中填写 `summary_md`、`notes_md`，省略的字段保持原值。
+
+```python
+from src.tasks.financial_reports.meeting_catalog import transfer
+
+checks = transfer("records/reviews/<任务ID>/transfer.json")
+```
+
+入口依次锁公开活动、股东大会的 Markdown 和 JSON，按双基线只移交该场，完整核验两表。写入前在 `records/disclosure/股东大会清单移交.json` 记录在途依据和四个文件切换前后的哈希，全部读回后解除占用。在途时两表普通读写暂停。中断后核原授权与记录，用同一份依据再次调用，只补齐未切换文件。版本冲突先查明，禁止删除在途记录或改用普通发布绕过。已完成时仅核对两表。将返回的 `decision`、`public`、`meetings` 核验结果关联到本次任务依据，保留旧回执，不重发通知。
 
 ### 财报披露计划选择
 
@@ -61,7 +79,7 @@
 
 调度调用显式传入本轮 `--timezone`，禁止依赖CLI缺省值代替调度配置。逐项审核JSON保存 `actual_check_at` 和 `timezone`；旧审核缺少时区或时区与本轮不同时返回 `needs_review`，按已有实际核查时间重算调度日并核定依赖时区的门槛，复用仍适用的查源证据。下载截止日及公司登记交接按任务定义传递。
 
-全计划审核以当前计划 SHA、时区和全部有效 ID 为基线，逐项保存 `item_id`、`target` 和带时区 `eligibility_at` 或 `last_date_check_day`。`--previous` 只传最新已审全量版。定向请求沿用全量校验，限定实际处理及退出，保留 `selected_item_ids`。基线失效时按任务书在授权内恢复各项证据和门槛，未核项保留原状态。定向输出不得作全量基线。
+全计划审核以当前计划 SHA、时区和全部有效 ID 为基线，逐项保存 `item_id`、`target` 和带时区 `eligibility_at` 或 `last_date_check_day`。`--previous` 优先传最新已审全量版。确认从未形成全量审核且只有定向记录时，传最新已审定向版，仅用于识别基线缺失。按返回 JSON 在本次授权内重核或确认无待办，不能只凭退出码 2 判断。已知原审核遗失时先核对历史，不用空文件或定向版冒充。定向请求沿用全量校验，限定实际处理及退出，保留 `selected_item_ids`。基线失效时按任务书在授权内恢复各项证据和门槛，未核项保留原状态。定向输出不得作全量基线。
 
 计划变化按[计划披露记录](../../../handbook/财报下载.md#计划披露记录)处理。核对新计划哈希，按稳定 ID 复用适用的门槛和当日查源依据。工程改动遵循[公共工程授权与工作树](../../../AGENTS.md#公共工程授权与工作树)。
 

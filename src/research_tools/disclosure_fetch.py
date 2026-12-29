@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 
 from .artifacts import read_json_checked, strict_json_loads, write_bytes_new, write_json_new
-from .capture import HTTPCaptureBatch
+from .capture import HTTPCaptureBatch, receipt_url
 from .cninfo import diagnose_pages
 from .media_common import check_output_path
 
@@ -41,7 +41,7 @@ def collect_cninfo(query, page_size, output, *, max_pages, fetch=None):
             try:
                 saved = write_bytes_new(output / f"page-{number:05d}.body", response.content)
                 attempt = {"request": target, "response": saved, "status": response.status_code,
-                           "final_url": response.url, "content_type": response.headers.get("Content-Type"),
+                           "final_url": receipt_url(response.url), "content_type": response.headers.get("Content-Type"),
                            "content_encoding": response.headers.get("Content-Encoding"),
                            "declared_content_length": response.headers.get("Content-Length")}
                 attempts.append(attempt)
@@ -65,7 +65,7 @@ def collect_cninfo(query, page_size, output, *, max_pages, fetch=None):
             finally:
                 response.close()
     except (OSError, ValueError, TypeError, RuntimeError) as error:
-        failure = {"type": type(error).__name__, "message": str(error)}
+        failure = {"type": type(error).__name__, "message": receipt_url(str(error))}
     finally:
         stack.close()
     result = diagnose_pages(query, page_size, pages) if pages else None
@@ -90,7 +90,7 @@ def main(argv=None):
         print(json.dumps({"status": result["status"], "report": str(Path(a.output) / "report.json")}))
         return 0 if result["status"] == "collected_unreviewed" else (2 if result["failure"] else 1)
     except (OSError, ValueError, TypeError) as error:
-        print(f"{type(error).__name__}: {error}", file=sys.stderr)
+        print(f"{type(error).__name__}: {receipt_url(str(error))}", file=sys.stderr)
         return 2
 
 

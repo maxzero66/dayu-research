@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import sys
 
-from .common import parse_target_spec, verify_fixture_suite
+from .common import parse_target_spec, score_output_dir, verify_fixture_suite
 from .runner import run_benchmark
 from .score_decomp import score_decomp_run_dir
 from .score_ocr import score_ocr_run_dir
@@ -75,14 +75,16 @@ def main(argv: list[str] | None = None) -> int:
             if not run_dir.is_dir():
                 raise FileNotFoundError(f"运行目录不存在: {run_dir}")
             suites = ["decomp", "ocr"] if args.suite == "all" else [args.suite]
+            score_dir = score_output_dir(run_dir, suites)
             out: dict[str, object] = {}
             if "decomp" in suites:
-                out["decomp"] = score_decomp_run_dir(run_dir)
+                out["decomp"] = score_decomp_run_dir(run_dir, score_dir=score_dir)
             if "ocr" in suites:
-                out["ocr"] = score_ocr_run_dir(run_dir)
+                out["ocr"] = score_ocr_run_dir(run_dir, score_dir=score_dir)
             print(json.dumps(
                 {
                     "run_dir": str(run_dir),
+                    "score_dir": str(score_dir),
                     "decomp_routes": list(out.get("decomp", {}).get("routes", {}).keys()) if "decomp" in out else [],
                     "ocr_routes": list(out.get("ocr", {}).get("routes", {}).keys()) if "ocr" in out else [],
                 },

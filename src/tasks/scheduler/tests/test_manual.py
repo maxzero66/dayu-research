@@ -32,6 +32,38 @@ def finish(s, manifest, at=F, deliveries=None):
 
 
 class ManualTests(unittest.TestCase):
+    def test_child_scope_keeps_parent_terms_out_of_manifest_and_receipt(self):
+        research = "全部启用公司，沿用本轮默认窗口"
+        original = research + "。允许原父端在本轮发出一次通知。"
+        s = ledger.request_manual(state(), A, "mixed", T, original)
+        s = ledger.request_manual(s, A, "ordinary", T, "whole")
+        s, m = ledger.reserve(s, A, R, "task", "/root", ROOT, manual_ids=["mixed", "ordinary"],
+                              child_scopes={"mixed": research})
+        self.assertEqual(m["manual_requests"], [
+            {"request_id": "mixed", "requested_at": T, "scope": research},
+            {"request_id": "ordinary", "requested_at": T, "scope": "whole"}])
+        self.assertNotIn("发出一次通知", ledger.canonical(m))
+        s, r = finish(ledger.migrate(s, THREAD), m)
+        self.assertNotIn("发出一次通知", ledger.canonical(r))
+        self.assertEqual(s["parallel"]["manual_requests"]["mixed"]["scope"], original)
+        self.assertEqual(ledger.request_manual(s, A, "mixed", F, original), s)
+        self.assertEqual(ledger.accept(s, r), s)
+        with self.assertRaises(ValueError):
+            ledger.request_manual(s, A, "mixed", F, research)
+        for changed_scope in (research, "whole"):
+            changed = copy.deepcopy(s)
+            changed["parallel"]["manual_requests"]["mixed"]["scope"] = changed_scope
+            with self.assertRaises(ValueError):
+                ledger.accept(changed, r)
+
+    def test_child_scope_cannot_change_whole_or_unselected_request(self):
+        s = ledger.request_manual(state(), A, "limited", T, "甲公告，父端不通知")
+        s = ledger.request_manual(s, A, "other", T, "whole")
+        for selected, scopes in [("limited", {"limited": "whole"}), ("limited", {"limited": " "}),
+                                 ("other", {"other": "甲公告"}), ("other", {"limited": "甲公告"})]:
+            with self.subTest(scopes=scopes), self.assertRaises(ValueError):
+                ledger.reserve(s, A, R, "task", "/root", ROOT, manual_ids=[selected], child_scopes=scopes)
+
     def test_unavailable_scope_stays_queued_without_polling_or_obscuring_new_work(self):
         s = ledger.request_manual(ledger.stop(state(), T), A, "limited", T, "甲一项")
         s = ledger.check_manual(s, "limited", T, False, "仅支持整项")

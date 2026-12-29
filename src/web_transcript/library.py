@@ -229,6 +229,8 @@ def catalog(event_ids=None, *, source="public", root=None):
 
     source is public, meetings or all. For all, checks are keyed by source.
     Each local row includes source, category, catalog_sha256, status and candidates.
+    For confirmed complementary readings each candidate has its own title,
+    reading_sha256 and status. A changed set needs per-page review.
     Materials and review paths are for the caller, not for browser responses.
     """
     root = Path(root).resolve() if root is not None else ROOT
@@ -246,10 +248,12 @@ def catalog(event_ids=None, *, source="public", root=None):
 
 
 def build(sources, *, local_id=None, source="public", event_id=None, catalog_sha256=None,
-          reading_sha256=None, attachment_sha256=None, continuous_audio=False):
+          reading_sha256=None, attachment_sha256=None, continuous_audio=False, complementary=False):
     """Fix the comparison baseline before preparing the candidate. No lock during review."""
     if continuous_audio and not event_id:
         raise ValueError("调整站内播放时间轴须绑定清单活动及原录音")
+    if complementary and not reading_sha256:
+        raise ValueError("互补稿须指定清单阅读稿版本")
     if local_id is not None and len(sources) != 1:
         raise ValueError("指定旧篇标识时只接收一份修订稿")
     if source not in events.CATALOGS:
@@ -270,10 +274,22 @@ def build(sources, *, local_id=None, source="public", event_id=None, catalog_sha
     reports = {r["id"]: r for r in cfg["reports"]}
     if event_id:
         matches = events.candidates(event, reports.values(), previous)
-        if matches and "publicEvent" in matches[0]:
-            if len(matches) != 1:
-                raise ValueError("同一活动已关联多篇，请先核实")
+        bound = [r for r in matches if "publicEvent" in r]
+        editions = {r["publicEvent"].get("reading_sha256") for r in bound}
+        readings = {m["sha256"] for m in event["materials"] if m["kind"] == "reading"}
+        if complementary:
+            if not bound or editions - readings or reading_sha256 in editions:
+                raise ValueError("互补稿须与同场已绑定的阅读稿同时在册且底本不同")
+            # Only a new page or a verified, as yet unbound legacy page may join.
+            matches = events.candidates(event, [r for r in reports.values() if "publicEvent" not in r], previous)
+        elif bound:
+            if reading_sha256 and reading_sha256 in editions:
+                matches = [r for r in bound if r["publicEvent"].get("reading_sha256") == reading_sha256]
+            elif local_id is None and (len(bound) > 1 or len(readings) > 1):
+                raise ValueError("同场多稿，修订请指定原篇 --local-id，已核互补稿另篇用 --complementary")
             if local_id is None:
+                if len(matches) != 1:
+                    raise ValueError("同场底本关联不唯一，请核实原篇")
                 local_id = _identity(previous[matches[0]["id"]])
     for draft in sources:
         try:
@@ -314,15 +330,18 @@ def restyle():
         previous, before, owners, categories = _snapshot(cfg)
         config = CONFIG.read_bytes()
     inputs = {}
-    bound = {r["publicEvent"]["event_id"]: r["html"] for r in cfg["reports"] if "publicEvent" in r}
+    bound = {}
+    for rep in cfg["reports"]:
+        if "publicEvent" in rep:
+            bound.setdefault(rep["publicEvent"]["event_id"], []).append(rep["html"])
     for key, catalog_module in events.CATALOGS.items():
         if not bound or not any((ROOT / path).exists() for path in (catalog_module.CATALOG, catalog_module.VIEW)):
             continue
         checks, rows = events.select(ROOT, source=key)
         inputs.update(events.files(key, checks))
         for row in rows:
-            if row["event_id"] in bound:
-                categories[bound[row["event_id"]]] = row["category"]
+            for page in bound.get(row["event_id"], []):
+                categories[page] = row["category"]
     return _preview(cfg, previous, set(), before, owners, inputs, hashlib.sha256(config).hexdigest(),
                     False, categories, unchanged_config=config)
 
@@ -472,11 +491,12 @@ def main():
     inspect.add_argument("--event-id", action="append", help="可重复指定，省略时核对整份清单")
     prepare = actions.add_parser("build")
     prepare.add_argument("--source", type=Path, nargs="+", required=True)
-    prepare.add_argument("--local-id", help="单篇换路径时指定已核旧篇的 localId")
+    prepare.add_argument("--local-id", help="同场多稿换版或稿件迁址时指定已核旧篇的 localId")
     prepare.add_argument("--catalog", choices=events.CATALOGS, default="public")
     prepare.add_argument("--event-id")
     prepare.add_argument("--catalog-sha256")
     prepare.add_argument("--reading-sha256")
+    prepare.add_argument("--complementary", action="store_true", help="另篇绑定同场已核互补阅读稿，不能用于同篇换版")
     prepare.add_argument("--attachment-sha256", help="仅有附件时指定已核中文原件摘要")
     prepare.add_argument("--continuous-audio", action="store_true",
                          help="仅在原段按连续解码采样定位且容器时间轴失真时，无重编码重封装站内录音")
@@ -492,7 +512,8 @@ def main():
             plan = restyle() if args.action == "restyle" else build(
                 args.source, local_id=args.local_id, source=args.catalog, event_id=args.event_id,
                 catalog_sha256=args.catalog_sha256, reading_sha256=args.reading_sha256,
-                attachment_sha256=args.attachment_sha256, continuous_audio=args.continuous_audio)
+                attachment_sha256=args.attachment_sha256, continuous_audio=args.continuous_audio,
+                complementary=args.complementary)
             print("预览", plan.parent / "site/index.html")
             print("清单", plan.relative_to(ROOT))
         else:

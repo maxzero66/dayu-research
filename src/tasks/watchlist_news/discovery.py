@@ -108,6 +108,8 @@ class Progress:
         if not saved or not saved['capture'].get('success'):
             return None
         capture = saved['capture']
+        if retry_failed and capture.get('possibly_truncated'):
+            return None
         # Day bounds and retrieval times use the run's frozen scheduling zone.
         day_end = dt(job['day_end'])
         if dt(capture['retrieved_at']) < day_end + timedelta(hours=settle_hours):
@@ -154,13 +156,23 @@ def reviewed_queries(run, meta, settings):
             if (old['timezone'] != meta['timezone'] or
                     original['index_settle_hours'] < settings['index_settle_hours']):
                 continue
-            reviewed = read(folder / 'review.json')['companies']
+            review = read(folder / 'review.json')
+            evidence = review['discovery_evidence'].get('history', {})
             for cid in companies:
-                for key in reviewed[cid]['history_review']['query_ids']:
-                    verified[key] = rid
+                for key in review['companies'][cid]['history_review']['query_ids']:
+                    refs = evidence.get(key)
+                    try:
+                        if refs and all(sha(inside(prior, r['path'])) == r['sha256'] for r in refs):
+                            verified[key] = rid
+                    except (OSError, KeyError, ValueError):
+                        continue  # A missing original invalidates only its own queries.
         except (OSError, KeyError, ValueError):
             continue  # Unavailable evidence leaves the affected queries in the work queue.
     return verified
+
+
+def pending_identity(seed):
+    return seed.get('identity_status', '').startswith('待核实')
 
 
 def requirements(run, meta, seeds, sources, query_text, query_alias, group_alias):
@@ -182,6 +194,8 @@ def requirements(run, meta, seeds, sources, query_text, query_alias, group_alias
     if meta.get('coverage_version') == 2:
         end_time = end_time.astimezone(ZoneInfo(meta['timezone']))
     for cid, window in meta['windows'].items():
+        if pending_identity(seeds[cid]):
+            continue  # Generated display names are not reviewed search terms.
         start = dt(window['start'])
         recent = max(start, dt(meta['cutoff']) - timedelta(hours=settings['recent_hours'])) if settings else start
         recent_starts[cid] = recent.isoformat()

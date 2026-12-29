@@ -218,6 +218,33 @@ class TableAttributionAndSpeedTests(unittest.TestCase):
         scored_base = score_ocr_route({"O-L1-BASE": sub_base}, answer_key=self.answer_key, task_ids=["O-L1-BASE"])
         self.assertEqual(scored_base["total_correct"], 23)
 
+    def test_mixed_units_respect_labels_without_requiring_order_or_labels(self):
+        task = self.tasks_by_id["O-L3-C1"]
+        sub = self._perfect_submission(task["task_id"])
+        for unit, valid in (
+            ("% / billion RMB", True),
+            ("总收入：billion RMB；同比增速及分部占比：%", True),
+            ("总收入：%；同比增速及分部占比：billion RMB", False),
+            ("Revenue Growth 为 billion RMB；Total Revenue 为 %", False),
+            ("%(总额行)；billion RMB(占比行)", False),
+        ):
+            with self.subTest(unit=unit):
+                sub["table"]["unit"] = unit
+                result = score_table_task(task, sub)
+                self.assertEqual(result["unit_ok"], valid)
+                self.assertEqual(result["complete_table"], valid)
+                self.assertEqual(result["correct"], result["total"])
+
+        table = dict(id="A", unit="USD million / %", columns=["Q1"], rows=[
+            dict(path="Expenses", source_unit="USD million", values=["30"]),
+            dict(path="Efficiency", values=["15%"]),
+        ])
+        other = dict(task_id="A", level="L1", table=table)
+        for unit, valid in (("Efficiency: % / Expenses: USD million", True),
+                            ("Expenses: % / Efficiency: USD million", False)):
+            result = score_table_task(other, {"table": dict(table, unit=unit)})
+            self.assertEqual(result["complete_table"], valid)
+
     def test_canonicalize_labels_quotes_math_minus_t2s_and_year_protection(self):
         # Traditional Chinese (opencc) matches Simplified without conflating distinct terms
         self.assertEqual(canonicalize_label("非流動資產處置利得(附註5)"), canonicalize_label("非流动资产处置利得"))
@@ -345,6 +372,110 @@ class TableAttributionAndSpeedTests(unittest.TestCase):
             sub_c1_bad = self._perfect_submission("O-L3-C1")
             sub_c1_bad["table"]["unit"] = bad_u
             self.assertFalse(score_table_task(self.tasks_by_id["O-L3-C1"], sub_c1_bad)["unit_ok"], bad_u)
+
+    def test_v2_multi_round_scope_unit_and_visual_hierarchy_regressions(self):
+        # 1. Trailing comma exclusion clauses & parenthetical/prefixed source-report citations
+        for tid, ok_scope in (
+            ("O-L2-T1", "美的集团股份有限公司2024年度合并股东权益变动表，2024年1月1日至2024年12月31日，合并口径，不含2023年比较期"),
+            ("O-L2-T1", "美的集团股份有限公司；2024年度（2024年1月1日至2024年12月31日）；合并口径"),
+            ("O-L2-T2", "中国平安保险（集团）股份有限公司（本集团）2023年度（2024年度合并财务报表附注）本集团签发的保险合同按未到期责任负债和已发生赔款负债分析（人民币百万元）"),
+            ("O-L2-T2", "中国平安保险（集团）股份有限公司（本集团）2023年度签发的保险合同按未到期责任负债和已发生赔款负债的分析（摘自2024年度财务报表附注）"),
+            ("O-L2-T2", "中国平安保险（集团）股份有限公司，2023年度比较期，本集团签发的保险合同按未到期责任负债和已发生赔款负债分析（完整不拆卷）；来源为《二零二四年年报》财务报表附注31（1）（续），第254页，不包含2024年度。"),
+            ("O-L2-T2", "中国平安2024年度财务报表附注中2023年度比较期：本集团签发的保险合同按未到期责任负债和已发生赔款负债的分析"),
+            ("O-L3-T1", "截至二零二四年十二月三十一日止年度"),
+        ):
+            sub = self._perfect_submission(tid)
+            sub["table"]["scope"] = ok_scope
+            res = score_table_task(self.tasks_by_id[tid], sub)
+            self.assertTrue(res["complete_table"], f"{tid} should accept scope: {ok_scope!r}; errs={res['errors']}")
+
+        # Negative scope guards MUST still reject wrong period / mixed period / wrong statement
+        for tid, bad_scope in (
+            ("O-L2-T1", "美的集团2024年度及2023年度合并股东权益变动表"),
+            ("O-L2-T1", "美的集团2023年度合并股东权益变动表（不含2024年比较期）"),
+            ("O-L2-T1", "美的集团2024年度母公司股东权益变动表"),
+            ("O-L2-T2", "中国平安2024年度签发的保险合同按未到期责任负债分析"),
+            ("O-L2-T2", "中国平安（2024年度签发的保险合同）2023年度比较期"),
+            ("O-L3-T1", "截至二零二五年十二月三十一日止年度"),
+        ):
+            sub = self._perfect_submission(tid)
+            sub["table"]["scope"] = bad_scope
+            self.assertFalse(score_table_task(self.tasks_by_id[tid], sub)["scope_ok"], f"{tid} should reject {bad_scope!r}")
+
+        # 2. O-L3-T1 unit disclaimer with per-share/margin parenthetical accepted; conflicting currency/scale rejected
+        sub_t1_u = self._perfect_submission("O-L3-T1")
+        sub_t1_u["table"]["unit"] = "人民幣百萬元，另有指明者除外（每股盈利：每股人民幣元；經營利潤率：%）"
+        self.assertTrue(score_table_task(self.tasks_by_id["O-L3-T1"], sub_t1_u)["complete_table"])
+        for bad_u in (
+            "人民幣百萬元，另有指明者除外（USD million）",
+            "人民幣百萬元，另有指明者除外（每股盈利：每股美元）",
+            "人民幣百萬元，另有指明者除外（其余：人民币千元）",
+        ):
+            sub_bad = self._perfect_submission("O-L3-T1")
+            sub_bad["table"]["unit"] = bad_u
+            self.assertFalse(score_table_task(self.tasks_by_id["O-L3-T1"], sub_bad)["unit_ok"], f"should reject {bad_u!r}")
+
+        # 3. O-L3-C1 prose multi-unit clauses (any order, 3 clauses, synonym parens) accepted; wrong scale/currency/ppts rejected
+        for ok_u in (
+            "billion RMB（总额行）；占比行为 %；增速行为 YoY %",
+            "Revenue Growth 行为 %（YoY），Total Revenue 行为 billion RMB，分部行为占单柱百分比 %",
+            "Total Revenue 为 billion RMB；其余为 %",
+            "Revenue Growth (YoY %) 和分部占比为 %；Total Revenue 为 billion RMB",
+            "收入同比增速及分部占比：%；总收入：billion RMB",
+            "收入：billion RMB（十亿人民币）；增速：YoY %",
+            "总收入：十亿人民币（billion RMB）；同比增速与分部占比：百分比（%）",
+        ):
+            sub_c1 = self._perfect_submission("O-L3-C1")
+            sub_c1["table"]["unit"] = ok_u
+            self.assertTrue(score_table_task(self.tasks_by_id["O-L3-C1"], sub_c1)["complete_table"], f"should accept {ok_u!r}")
+        for bad_u in (
+            "billion RMB",
+            "Total Revenue 为 million RMB；其余为 %",
+            "Total Revenue 为 USD billion；其余为 %",
+            "总收入：十亿人民币（million RMB）；同比增速：%",
+            "总收入：10 billion RMB；同比增速：%",
+            "总收入：billion RMB；同比增速：百分点",
+        ):
+            sub_c1 = self._perfect_submission("O-L3-C1")
+            sub_c1["table"]["unit"] = bad_u
+            self.assertFalse(score_table_task(self.tasks_by_id["O-L3-C1"], sub_c1)["unit_ok"], f"should reject {bad_u!r}")
+
+        # 4. O-L2-T2 merged-cell duplicate column segment & verbatim last-row without repeated '其中：'
+        sub_pa = self._perfect_submission("O-L2-T2")
+        sub_pa["table"]["columns"][2] = "未采用保费分配法计量的合同/已发生赔款负债/已发生赔款负债"
+        sub_pa["table"]["rows"][-1]["path"] = "年末的保险合同负债净额/保险合同资产"
+        self.assertTrue(score_table_task(self.tasks_by_id["O-L2-T2"], sub_pa)["complete_table"])
+
+        # 5. O-L2-T1 verbatim '2024年度增减变动额/' outer header & unique leaf names accepted; flattening '其他' still fails
+        sub_eq_full = self._perfect_submission("O-L2-T1")
+        for r in sub_eq_full["table"]["rows"][1:-1]:
+            r["path"] = "2024年度增减变动额/" + r["path"]
+        self.assertTrue(score_table_task(self.tasks_by_id["O-L2-T1"], sub_eq_full)["complete_table"])
+
+        sub_eq_flat_dup = self._perfect_submission("O-L2-T1")
+        sub_eq_flat_dup["table"]["rows"][7]["path"] = "其他"  # collides with row 13 '其他'!
+        res_dup_eq = score_table_task(self.tasks_by_id["O-L2-T1"], sub_eq_flat_dup)
+        self.assertEqual(res_dup_eq["correct"], 130)
+        self.assertFalse(res_dup_eq["complete_table"])
+
+        # 6. O-L4-S1 verbatim visual indentation accepted; Row 22 '税后净额' costs ONLY Row 22 (not 5x cascade!)
+        sub_s1_indent = self._perfect_submission("O-L4-S1")
+        for idx in range(1, 10):
+            sub_s1_indent["table"]["rows"][idx]["path"] = "一、营业收入/" + sub_s1_indent["table"]["rows"][idx]["path"]
+        for idx in range(11, 15):
+            sub_s1_indent["table"]["rows"][idx]["path"] = "二、营业利润(亏损以“－”号填列)/" + sub_s1_indent["table"]["rows"][idx]["path"]
+        sub_s1_indent["table"]["rows"][16]["path"] = "三、利润总额(亏损总额以“－”号填列)/" + sub_s1_indent["table"]["rows"][16]["path"]
+        self.assertTrue(score_table_task(self.tasks_by_id["O-L4-S1"], sub_s1_indent)["complete_table"])
+
+        sub_s1_row22 = self._perfect_submission("O-L4-S1")
+        sub_s1_row22["table"]["rows"][21]["path"] = "五、其他综合收益的税后金额/归属于母公司所有者的其他综合收益的税后净额"
+        sub_s1_row22["table"]["rows"][22]["path"] = "五、其他综合收益的税后金额/归属于母公司所有者的其他综合收益的税后净额/(一)以后不能重分类进损益的其他综合收益"
+        sub_s1_row22["table"]["rows"][23]["path"] = "五、其他综合收益的税后金额/归属于母公司所有者的其他综合收益的税后净额/(二)以后将重分类进损益的其他综合收益"
+        sub_s1_row22["table"]["rows"][24]["path"] = "五、其他综合收益的税后金额/归属于母公司所有者的其他综合收益的税后净额/(二)以后将重分类进损益的其他综合收益/1.权益法下在被投资单位以后将重分类进损益的其他综合收益中享有的份额"
+        sub_s1_row22["table"]["rows"][25]["path"] = "五、其他综合收益的税后金额/归属于母公司所有者的其他综合收益的税后净额/(二)以后将重分类进损益的其他综合收益/2.外币财务报表折算差额"
+        res_s1_r22 = score_table_task(self.tasks_by_id["O-L4-S1"], sub_s1_row22)
+        self.assertEqual(res_s1_r22["correct"], 62)  # Only Row 22's 2 cells penalized, NOT rows 23-26!
+        self.assertFalse(res_s1_r22["complete_table"])
 
 
 if __name__ == "__main__":

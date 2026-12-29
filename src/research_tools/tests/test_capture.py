@@ -32,6 +32,41 @@ class CaptureTests(unittest.TestCase):
             links = json.loads((Path(tmp) / files['links']['path']).read_text())
             self.assertEqual(links, [{'text': 'Q1', 'url': 'https://example.org/issued/q1.pdf'}])
 
+    def test_signed_urls_are_masked_in_access_ledger_without_merging_distinct_requests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            targets = root / 'targets.json'
+            url = 'https://example.org/replay?eventID=4&sessionToken=REQUEST_SECRET'
+            target = {'name': 'replay', 'url': url}
+            targets.write_text(json.dumps([target]))
+            html = '<a href="/track?id=2&sig=LINK_SECRET">Track</a>'
+            response = SimpleNamespace(url='https://example.org/a?x=1#access_token=FINAL_SECRET',
+                                       status_code=200, text=html, content=html.encode(), ok=True)
+            with patch.object(sys, 'argv', ['capture', '--targets', str(targets), '--output', str(root)]), \
+                    patch.object(capture, 'http_capture', return_value=response) as request:
+                capture.main()
+                capture.main()
+                request.assert_called_once_with(target)
+                ledger = (root / 'access.json').read_text()
+                self.assertNotIn('SECRET', ledger)
+                row = json.loads(ledger)[0]['attempts'][0]
+                self.assertEqual(row['final_url'], 'https://example.org/a?x=1#access_token=REDACTED')
+                self.assertNotIn('SECRET', (root / row['links']['path']).read_text())
+                self.assertEqual((root / row['path']).read_bytes(), response.content)
+                targets.write_text(ledger)
+                with self.assertRaisesRegex(ValueError, '回执字段'):
+                    capture.main()
+                targets.write_text(json.dumps([{**target, 'url': url + '_CHANGED'}]))
+                with self.assertRaisesRegex(ValueError, '目标发生变更'):
+                    capture.main()
+                # A legacy ledger has the original URL, not its receipt digest.
+                (root / 'access.json').write_text(json.dumps([{**target, 'access_ok': True}]))
+                with self.assertRaisesRegex(ValueError, '目标发生变更'):
+                    capture.main()
+                targets.write_text(json.dumps([target]))
+                capture.main()
+                request.assert_called_once()
+
     def test_batch_still_checks_sec_redirect_and_closes_on_failure(self):
         session=MagicMock()
         session.request.return_value=self.response('https://example.org/a',302,'https://www.sec.gov./a')
@@ -412,7 +447,7 @@ class CaptureTests(unittest.TestCase):
                     wait_for_timeout=AsyncMock(), close=AsyncMock(),
                     content=AsyncMock(return_value='<title>Official</title><body>report</body>'),
                     locator=lambda _: SimpleNamespace(inner_text=AsyncMock(return_value='report')),
-                    url='https://example.invalid/ir')
+                    url='https://example.invalid/ir?event=1&SESSION_TOKEN=REDIRECT_SECRET')
                 if not pages:  # First headless target fails; normal fallback succeeds.
                     page.goto.side_effect = RuntimeError('synthetic navigation failure')
                 pages.append((page, session))
@@ -446,6 +481,8 @@ class CaptureTests(unittest.TestCase):
                 manager.__aenter__.assert_awaited_once()
                 manager.__aexit__.assert_awaited_once()
                 rows = json.loads((output / 'access.json').read_text())
+                self.assertEqual(rows[0]['attempts'][-1]['final_url'],
+                                 'https://example.invalid/ir?event=1&SESSION_TOKEN=REDACTED')
                 self.assertEqual([True, True, True], [r['access_ok'] for r in rows])
                 self.assertEqual(['GET', 'headless', 'normal'], [r['method'] for r in rows[0]['attempts']])
                 capture.main()  # Already saved targets do not start another runtime.

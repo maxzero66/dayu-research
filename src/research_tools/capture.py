@@ -4,11 +4,12 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import tempfile
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urljoin, urlparse
+from urllib.parse import unquote_plus, urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -30,7 +31,33 @@ def stamp():
     return datetime.now(timezone.utc).isoformat()
 
 
+_AUTH_FIELDS = {
+    'token', 'accesstoken', 'refreshtoken', 'sessiontoken', 'authtoken', 'idtoken',
+    'auth', 'authorization', 'apikey', 'xapikey', 'sig', 'signature',
+    'xamzsignature', 'xamzsecuritytoken', 'xgoogsignature',
+}
+
+
+def receipt_url(url):
+    """Mask known authorization values without re-encoding public URL parameters."""
+    def mask(match):
+        key = unquote_plus(match[2]).lower().replace('-', '').replace('_', '')
+        return match[1] + match[2] + '=REDACTED' if key in _AUTH_FIELDS else match[0]
+
+    return re.sub(r'([?&#])([^=&#?\s]+)=([^&#\s]+)', mask, url)
+
+
+def _receipt_target(target):
+    original = target['url']
+    url = receipt_url(original)
+    if url == original:
+        return target
+    # Distinct requests must still conflict when resumed under the same name.
+    return {**target, 'url': url, 'request_url_sha256': hashlib.sha256(original.encode()).hexdigest()}
+
+
 def target_identity(target):
+    target = _receipt_target(target)
     metadata = {'attempts', 'reviewed', 'access_ok', 'blocker'}
     request = {**{k: v for k, v in target.items() if k not in metadata},
             'method': target.get('method', 'GET'), 'kind': target.get('kind', 'html'),
@@ -266,7 +293,8 @@ def html_fields(directory, html, url):
     title = soup.title.get_text(' ', strip=True) if soup.title else ''
     base = soup.select_one('base[href]')
     base_url = urljoin(url, base['href']) if base else url
-    links = [{'text': a.get_text(' ', strip=True), 'url': urljoin(base_url, a['href'])} for a in soup.select('a[href]')]
+    links = [{'text': a.get_text(' ', strip=True), 'url': receipt_url(urljoin(base_url, a['href']))}
+             for a in soup.select('a[href]')]
     for tag in soup(['script', 'style']):
         tag.decompose()
     text = soup.get_text('\n', strip=True)
@@ -366,7 +394,7 @@ async def browser_capture(directory, url, headless, *, pool=None):
         text = await page.locator('body').inner_text(timeout=8000)
         row['retrieved_at'] = stamp()
         row.update(save(directory, '.html', html.encode()), **html_fields(directory, html, page.url),
-                   final_url=page.url, status=response.status if response else None)
+                   final_url=receipt_url(page.url), status=response.status if response else None)
         row['access_ok'] = (not row.get('blocker') and bool(text.strip())
                             and not blocked(row['title'], text) and (row['status'] or 0) < 400)
     except (SECConfigurationError, URLPolicyError, BrowserLaunchBlocked) as exc:
@@ -384,12 +412,12 @@ async def browser_capture(directory, url, headless, *, pool=None):
 
 def capture(directory, target, *, browser_run=None):
     allowed_url(target['url'])
-    result = {**target, 'attempts': [], 'reviewed': False}
+    result = {**_receipt_target(target), 'attempts': [], 'reviewed': False}
     row = {'method': target.get('method', 'GET'), 'started_at': stamp(), 'retrieved_at': None, 'access_ok': False}
     try:
         response = http_capture(target)
         row.update(save(directory, '.json' if target.get('kind') == 'json' else '.html', response.content),
-                   retrieved_at=stamp(), status=response.status_code, final_url=response.url)
+                   retrieved_at=stamp(), status=response.status_code, final_url=receipt_url(response.url))
         if target.get('kind') == 'json':
             response.json()
             row['access_ok'] = response.ok
@@ -430,6 +458,8 @@ def main():
     if len(set(names)) != len(names):
         raise ValueError('目标名称重复')
     for target in targets:
+        if 'request_url_sha256' in target:
+            raise ValueError('request_url_sha256 是采集回执字段，请传原请求目标')
         allowed_url(target['url'])
         if target.get('method', 'GET') not in ('GET', 'POST'):
             raise ValueError('请求方法仅接受GET或公开查询POST')

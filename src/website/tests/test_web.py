@@ -111,14 +111,16 @@ class WebTests(unittest.TestCase):
         root = self.settings.root
         (root/'1财报').mkdir(exist_ok=True)
         (root/'1财报/meeting.mp3').write_bytes(b'ID3')
+        (root/'1财报/meeting.ogg').write_bytes(b'OggS')
         (root/'output/report/meeting.m4a').write_bytes(b'other')
-        (root/'output/report/example.md').write_text('[留存版](../../1财报/meeting.mp3)\n\n[其他](meeting.m4a)')
+        (root/'output/report/example.md').write_text('[留存版](../../1财报/meeting.mp3)\n\n[其他](meeting.m4a)\n\n[原件](../../1财报/meeting.ogg)')
         page = self.client.get(self.client.get('/api/documents/reports').json()[0]['url'])
-        source, other = re.findall(r'href="(/read\?[^"]+)"', page.text)
+        source, other, ogg = re.findall(r'href="(/read\?[^"]+)"', page.text)
         result = self.client.get(unescape(source))
         self.assertEqual(result.headers['content-type'], 'audio/mpeg')
         self.assertEqual(result.content, b'ID3')
         self.assertEqual(self.client.get(unescape(other)).status_code, 400)
+        self.assertEqual(self.client.get(unescape(ogg)).status_code, 400)
 
     def test_real_report_render_and_quarter_link_access(self):
         self.login();root=self.settings.root

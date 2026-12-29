@@ -424,6 +424,28 @@ class RunnerIsolationAndE2ETests(unittest.TestCase):
             self.assertEqual(score_ocr_run_dir(empty_dir)["routes"]["codex__mimo"]["status"], "no_summaries")
             self.assertEqual(score_ocr_run_dir(empty_dir)["routes"]["codex__mimo"]["total_items"], 0)
 
+    def test_rescore_keeps_initial_and_previous_assessments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for suite, item in (("ocr", "O-L4-S2"), ("decomp", "D-L1-01")):
+                save_json(root / suite / "mock" / item / "summary.json",
+                          {"schema_version": 2, "runtime_exit_code": 0, "final_answer": "{}"})
+            def score():
+                out = io.StringIO()
+                with patch("sys.stdout", out):
+                    self.assertEqual(cli_main(["score", str(root)]), 0)
+                return Path(json.loads(out.getvalue())["score_dir"])
+            self.assertEqual(score(), root.resolve())
+            prior = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+            revision = score()
+            self.assertNotEqual(revision, root.resolve())
+            self.assertEqual({p.name for p in revision.iterdir()},
+                             {"ocr_scores.json", "ocr_report.md", "decomp_scores.json", "decomp_report.md"})
+            prior.update({p: p.read_bytes() for p in revision.iterdir()})
+            self.assertNotIn(score(), {root.resolve(), revision})
+            for p, saved in prior.items():
+                self.assertEqual(p.read_bytes(), saved)
+
 
 if __name__ == "__main__":
     unittest.main()

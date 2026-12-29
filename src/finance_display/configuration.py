@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry, Resource
 from schemas.file_transactions import locked, write_bytes
+from .model import decimal
 
 ROOT = Path(__file__).resolve().parents[2]
 CONTRACT = ROOT / 'schemas/finance-display-config/v1.0.0'
@@ -132,6 +133,18 @@ def validate_mapping(mapping):
             raise ValueError('同一绑定重复候选记录：'+bid)
         if any(r['source_id'] not in mapping['sources'] for r in candidates.values()):
             raise ValueError('候选来源引用未闭合：'+bid)
+        for candidate in candidates.values():
+            metadata = candidate['metadata']
+            if 'scale_conversion' in metadata:
+                conversion = metadata['scale_conversion']
+                if conversion['reported_scale'] != metadata['scale'] or decimal(conversion['factor']) <= 0:
+                    raise ValueError('换算依据须对应原数量级并使用正因子：'+bid)
+                try:
+                    decimal(metadata['scale'])
+                except ValueError:
+                    pass
+                else:
+                    raise ValueError('原数量级已是数值，禁止另行指定换算：'+bid)
         selected = binding['selected_record_id']
         bound = binding['state'] in ('bound_numeric', 'bound_text')
         if bound != (selected is not None) or selected is not None and selected not in candidates:
@@ -177,6 +190,13 @@ def validate_normalization(normalization, mapping):
         link = target['mapping']; bid = link['binding_id']
         if bid not in mapping['bindings'] or link['identity_sha256'] != binding_identity(mapping, bid):
             raise ValueError('Normalize引用的映射缺失或已变化，须重新核定：'+tid)
+        if 'target_period_timezone' in target:
+            if len(mapping['bindings'][bid]['period'].get('instant', '')) <= 10:
+                raise ValueError('仅带时刻的目标可指定核定时区：'+tid)
+            try:
+                ZoneInfo(target['target_period_timezone'])
+            except (ZoneInfoNotFoundError, ValueError) as exc:
+                raise ValueError('目标须指定有效核定时区：'+tid) from exc
         if bid in seen:
             raise ValueError('同一映射目标存在竞争适用性配置：'+tid)
         seen.add(bid)
@@ -365,7 +385,8 @@ class PublishedReferences:
                     from .reader import shares
                     expected = _period_identity(binding['period'])
                     if 'instant' in expected:
-                        expected['instant'] = shares.public_day(expected['instant'],normalization['timezone']).isoformat()
+                        zone = target.get('target_period_timezone', normalization['timezone'])
+                        expected['instant'] = shares.public_day(expected['instant'], zone).isoformat()
                     if _period_identity(judgment['period']) != expected:
                         raise ValueError('判断与目标实际期间不同：'+tid)
                 if choice['use']=='selected' and judgment['adjust'] and 'effect_key' not in choice:

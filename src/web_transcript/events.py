@@ -23,7 +23,7 @@ def select(root, event_ids=None, *, source="public"):
     checks, entries = {}, {}
     sources = CATALOGS if source == "all" else (source,)
     for key in sources:
-        data, checks[key] = CATALOGS[key].read_catalog(root)
+        data, checks[key] = CATALOGS[key].read_catalog(root, event_ids=event_ids)
         for event in data["events"]:
             entries[event["event_id"]] = dict(event, source=key, category=event.get("meeting_kind", "公开活动"),
                                               catalog_sha256=checks[key]["json_sha256"])
@@ -99,6 +99,8 @@ def bind(event, checks, text, rep, data, inputs):
     chinese = data.get("language") == "zh"
     if text["kind"] == "attachment" and not chinese:
         raise ValueError("仅允许已核中文原文绑定附件")
+    if not chinese and event["source_url"] and not data["sourceUrl"]:
+        raise ValueError("清单已有公开入口，请核对双语稿来源链接")
     if data["date"] != event["event_date"] or (
             Path(rep["sourceMd"]).parts[:2] != Path(text["path"]).parts[:2]):
         raise ValueError("对照稿与清单公司目录或活动日期不符")
@@ -113,12 +115,47 @@ def bind(event, checks, text, rep, data, inputs):
     rep["publicEvent"] = binding
 
 
+def _edition(event, rep, page, text, digest):
+    """Check the version of one bound page, not the whole event."""
+    old = rep["publicEvent"]
+    if (page["date"] != event["event_date"]
+            or (page.get("audioHash") or None) != old.get("playback_sha256", old["audio_sha256"])):
+        return dict(status="待核", reason="旧篇日期或录音与关联不一致")
+    if (not text or old.get(text["kind"] + "_sha256") != text["sha256"]
+            or old["audio_sha256"] != text.get("audio_sha256")):
+        return dict(status="旧版")
+    draft_key = "chinese_sha256" if page.get("language") == "zh" else "bilingual_sha256"
+    current = digest(rep.get("sourceMd", ""))
+    if not current or draft_key not in old or (text["kind"] == "attachment" and current != old[draft_key]):
+        return dict(status="待核", reason="网页底稿待核")
+    return dict(status="同版" if current == old[draft_key] else "旧版")
+
+
 def inspect(event, reports, previous, digest):
-    """The event ID identifies a page. Only the actual inputs identify its edition."""
+    """An event may have several separately reviewed, complementary readings."""
     matches = candidates(event, reports, previous)
     result = dict(event, status="待核", candidates=[
         dict(id=r["id"], html=r["html"], localId=previous[r["id"]].get("localId"))
         for r in matches])
+    if len(matches) > 1 and all("reading_sha256" in r.get("publicEvent", {}) for r in matches):
+        texts = [m for m in event["materials"] if m["kind"] == "reading"]
+        known = {m["sha256"] for m in texts}
+        covered = set()
+        for candidate, rep in zip(result["candidates"], matches):
+            page = previous[rep["id"]]
+            sha = rep["publicEvent"]["reading_sha256"]
+            candidate.update(title=page["title"], reading_sha256=sha)
+            try:
+                text = reading(event, sha) if sha in known else None
+            except ValueError as exc:
+                candidate.update(status="待核", reason=str(exc))
+                continue
+            candidate.update(_edition(event, rep, page, text, digest))
+            if candidate["status"] == "同版":
+                covered.add(sha)
+        if len(covered) == len(matches) and all(m["sha256"] in covered or m["preferred"] is False for m in texts):
+            return dict(result, status="同版")
+        return dict(result, reason="同场多篇，请按底本和原篇标识逐篇核对")
     bound = matches[0].get("publicEvent", {}) if len(matches) == 1 else {}
     try:
         if "attachment_sha256" in bound and all(m["kind"] == "attachment" for m in event["materials"]):
@@ -137,14 +174,4 @@ def inspect(event, reports, previous, digest):
     if len(matches) != 1 or "publicEvent" not in matches[0]:
         return dict(result, reason="旧篇身份或底本版本待核")
     rep = matches[0]
-    old = bound
-    page = previous[rep["id"]]
-    if page["date"] != event["event_date"] or (page.get("audioHash") or None) != old.get("playback_sha256", old["audio_sha256"]):
-        return dict(result, reason="旧篇日期或录音与关联不一致")
-    if any(old.get(k) != result[k] for k in (key, "audio_sha256")):
-        return dict(result, status="旧版")
-    draft_key = "chinese_sha256" if page.get("language") == "zh" else "bilingual_sha256"
-    current = digest(rep.get("sourceMd", ""))
-    if not current or draft_key not in old or (text["kind"] == "attachment" and current != old[draft_key]):
-        return dict(result, reason="网页底稿待核")
-    return dict(result, status="同版" if current == old[draft_key] else "旧版")
+    return dict(result, **_edition(event, rep, previous[rep["id"]], text, digest))

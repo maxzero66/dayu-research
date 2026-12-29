@@ -38,8 +38,10 @@
         },
         "unit": "USD",
         "scale": null,
-        "currency": null,
-        "unknowns": [],
+        "currency": "USD",
+        "unknowns": [
+          "原表标明美元，未注明金额数量级"
+        ],
         "source_notes": [
           "虚构新口径：剔除业务 B；FY2024 比较数重新列示"
         ]

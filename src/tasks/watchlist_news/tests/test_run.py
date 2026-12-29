@@ -129,6 +129,54 @@ class TaskTests(unittest.TestCase):
         review['companies']['test'].update(status='partial', gaps=['需核公开上界'])
         task.validate(run, meta, review)
 
+    def test_original_day_crosses_cutoff_in_another_zone(self):
+        run = self.init()
+        meta, review = read(run / 'run.json'), self.reviewed(run)
+        event = self.event(run)
+        event.update(date_precision='day', date_basis='时刻未知 America/New_York',
+                     published_at='2026-10-26T00:00:00-04:00')
+        event['sources'][0].update(published_raw='2026-10-26', retrieved_at='2026-10-27T10:00:00+08:00')
+        review['events'] = [event]
+        with self.assertRaisesRegex(ValueError, '公开上界'):
+            task.validate(run, meta, review)
+        event.update(public_by='2026-10-27T09:30:00+08:00', public_by_basis='存档')
+        write(run / 'workpapers/review.json', review)
+        with self.assertRaisesRegex(ValueError, '公开上界'):
+            task.finalize(run)
+        self.assertNotIn('runs', read(self.base / 'state.json'))
+        event['public_by'] = meta['cutoff']
+        task.validate(run, meta, review)
+        del event['public_by']
+        event['sources'][0]['retrieved_at'] = '2026-10-26T19:50:00-04:00'
+        task.validate(run, meta, review)
+
+    def test_closed_source_day_needs_no_same_day_retrieval(self):
+        run = self.init()
+        meta, review = read(run / 'run.json'), self.reviewed(run)
+        event = self.event(run)
+        event.update(date_precision='day', date_basis='时刻未知 UTC',
+                     published_at='2026-10-26T00:00:00+00:00')
+        event['sources'][0].update(published_raw='2026-10-26', retrieved_at='2026-10-27T10:00:00+08:00')
+        review['events'] = [event]
+        task.validate(run, meta, review)
+        event.update(public_by='2026-10-27T09:30:00+08:00', public_by_basis='存档')
+        with self.assertRaisesRegex(ValueError, '公开上界'):
+            task.validate(run, meta, review)
+
+    def test_source_day_uses_local_calendar_across_dst_fallback(self):
+        # At cutoff New York is still on Nov 1, although UTC-04 has rolled to Nov 2.
+        run = self.init('2026-11-02T12:30:00+08:00')
+        meta, review = read(run / 'run.json'), self.reviewed(run)
+        event = self.event(run)
+        event.update(date_precision='day', date_basis='时刻未知 America/New_York',
+                     date_timezone='America/New_York', published_at='2026-11-01T00:00:00-04:00')
+        event['sources'][0].update(published_raw='2026-11-01', retrieved_at='2026-11-01T23:45:00-05:00')
+        review['events'] = [event]
+        with self.assertRaisesRegex(ValueError, '公开上界'):
+            task.validate(run, meta, review)
+        event.update(public_by='2026-11-01T23:15:00-05:00', public_by_basis='存档')
+        task.validate(run, meta, review)
+
     def test_lost_or_mismatched_receipt_must_not_authorize_new_notification(self):
         run = self.init()
         self.reviewed(run)
@@ -313,6 +361,10 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(set(windows), {'hk_00999', rows['乙']['company_id']})
         self.assertEqual(windows['hk_00999']['start'], '2026-10-26T20:00:00+08:00')
         self.assertEqual(read(run / 'workpapers/sources.json')[rows['乙']['company_id']]['official_urls'], [])
+        seeds = read(run / 'workpapers/sources.json')
+        for seed in seeds.values():
+            seed['identity_status'] = '已核实'
+        write(run / 'workpapers/sources.json', seeds)
         self.register('甲', '新别名')
         self.register('丁')
         write(self.watchlist, {'disabled': ['乙']})
@@ -375,6 +427,28 @@ class TaskTests(unittest.TestCase):
         path.write_bytes(original)
         run = self.registered_init()
         self.assertEqual(set(read(run/'run.json')['windows']), {'old_id'})
+
+    def test_conflicts_leave_other_companies_and_history_intact(self):
+        self.register('甲', 'NYSE TEST')
+        self.register('乙', 'NYSE TEST')
+        self.register('丙', 'NASDAQ OTHER')
+        original = dict(enabled=True, seen_event_ids=['old'])
+        write(self.base / 'state.json', dict(research=dict(companies=dict(us_test=original))))
+        write(self.sources, {'us_other': dict(search_en='Other', search_zh='丙', official_urls=[])})
+        run = self.registered_init()
+        self.assertEqual(set(read(run / 'run.json')['windows']), {'us_other'})
+        conflicts = read(run / 'originals/watchlist.json')['identity_conflicts']
+        self.assertEqual({c['name'] for c in conflicts}, {'甲', '乙'})
+        self.reviewed(run)
+        task.finalize(run)
+        state = read(self.base / 'state.json')
+        result = state['runs'][run.name]
+        self.assertEqual((result['total'], result['completed'], result['partial']), (3, 1, 2))
+        self.assertIn('2 家检索不完整', Path(result['summary_path']).read_text())
+        self.assertEqual(state['research']['companies']['us_test'], original)
+        self.register('乙', 'NYSE SEPARATE')
+        new = self.registered_init('2026-10-29T08:00:00+08:00')
+        self.assertEqual(read(new / 'run.json')['windows']['us_test']['start'], '2026-10-26T08:00:00+08:00')
 
     def test_registry_and_news_ids_must_not_conflict(self):
         self.register('甲', 'NYSE TEST')
@@ -1078,6 +1152,31 @@ class TaskTests(unittest.TestCase):
         self.assertIn('待核实', selected['test']['identity_status'])
         self.assertFalse(self.sources.exists())
 
+    def test_missing_search_seed_requires_verification_before_query(self):
+        self.register('甲', 'NYSE TEST', 'Example Corporation')
+        self.register('丙', 'NASDAQ OTHER')
+        write(self.sources, {'us_other': dict(search_en='Other', search_zh='丙', official_urls=[])})
+        run = self.registered_init()
+        seeds = read(run / 'workpapers/sources.json')
+        new, = seeds.keys() - {'us_other'}
+        from types import SimpleNamespace
+        response = SimpleNamespace(content=b'<rss><channel/></rss>', url='https://example.org',
+                                   status_code=200, raise_for_status=lambda: None)
+        with patch('requests.get', return_value=response):
+            rss(run)
+            rows = read(run / 'workpapers/rss_access.json')
+            self.assertEqual({r['company_id'] for r in rows}, {'us_other'})
+            with self.assertRaisesRegex(ValueError, '未补齐'):
+                self.reviewed(run)
+                task.finalize(run)
+            seeds[new].update(identity_status='已核实', search_en='Example Corporation OR TEST', search_zh='甲 OR TEST')
+            write(run / 'workpapers/sources.json', seeds)
+            rss(run)
+            queries = [r['query'] for r in read(run / 'workpapers/rss_access.json') if r['company_id'] == new]
+            self.assertEqual(len(queries), 2)
+            self.assertTrue(all('TEST' in q for q in queries))
+            self.assertTrue(any('Example Corporation' in q for q in queries))
+
     def test_registry_fallback_only_for_missing_default_file(self):
         self.sources.unlink()
         with self.assertRaises(FileNotFoundError):
@@ -1258,6 +1357,25 @@ class TaskTests(unittest.TestCase):
                           lambda: extract(run)):
             with self.assertRaisesRegex(ValueError, '已取消'):
                 operation()
+
+    def test_cancel_retains_disabled_status_for_next_enabled_window(self):
+        self.register('甲', 'NYSE TEST')
+        self.register('乙', 'NYSE OTHER')
+        history = dict(registry_name='甲', enabled=True, last_successful_coverage_end='2026-10-20T08:00:00+08:00',
+                       seen_event_ids=['early'])
+        state = self.base / 'state.json'
+        write(state, {'research': {'companies': {'test': history}}})
+        write(self.watchlist, {'disabled': ['甲']})
+        run = self.registered_init('2026-10-25T08:00:00+08:00')
+        write(self.watchlist, {'disabled': []})
+        cancellation = self.cancellation(run)
+        task.cancel(run, cancellation)
+        self.assertEqual(read(state)['research']['companies']['test'], dict(history, enabled=False))
+        resumed = self.registered_init()
+        self.assertEqual(read(resumed / 'run.json')['windows']['test']['start'], '2026-10-26T08:00:00+08:00')
+        before = sha(state)
+        task.cancel(run, cancellation)
+        self.assertEqual(sha(state), before)
 
     def test_cancel_interruption_is_recovered_by_same_request_or_next_cron_init(self):
         from datetime import timedelta

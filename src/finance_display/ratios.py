@@ -50,13 +50,15 @@ def add(table,series,mapping):
         cell['available']={'kind':'known_part','metric':known,'detail':'只对应已核部分；完整目标条件保持。'}
     for sid,f in mapping.get('segment_scopes',{}).items():
         for layer in ROLES:
-            if layer not in f['segment'] or layer not in f['company']:continue
+            if layer not in f['segment']:continue
             bid=f['segment'][layer]['binding_id'];b=bindings[bid];p=b['period']
-            num=binding_series(bid,'reported');den=binding_series(f['company'][layer]['binding_id'],'reported')
-            if not num or not den:continue
+            num=binding_series(bid,'reported')
+            if not num:continue
             qual={k:f[k] for k in ('state','basis','limits')}
-            name=b['metric']+'_share';ref=table.formula('segment-share|'+sid+'|'+layer,'ratio',[num,den],period=p,qualification=qual)
-            series[(name,'reported',p['start'],p['end'],b['variant'])]=ref
+            den=binding_series(f['company'][layer]['binding_id'],'reported') if layer in f['company'] else None
+            if den:
+                name=b['metric']+'_share';ref=table.formula('segment-share|'+sid+'|'+layer,'ratio',[num,den],period=p,qualification=qual)
+                series[(name,'reported',p['start'],p['end'],b['variant'])]=ref
             if layer=='revenue' or 'revenue' not in f['segment']:continue
             revenue=binding_series(f['segment']['revenue']['binding_id'],'reported')
             if revenue:

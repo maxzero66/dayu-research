@@ -57,7 +57,18 @@ class BoundaryTests(unittest.TestCase):
         self.update(packet)
         dump(self.mp,self.m)
         saved = self.case.store(self.full())
-        self.case.store(self.full(),saved['sha256'])
+        saved = self.case.store(self.full(),saved['sha256'])
+        candidate = self.case.run_request([self.case.target('shares_outstanding', ('point',), 'reported')], None, None)
+        refs = slots(candidate['pages'])
+        key = ('revenue','reported','period','2026-09-30')
+        self.assertEqual(candidate['cells'][refs[key]]['value'], '1030')
+        self.assertEqual(candidate['cells'][refs[(*key,'restated')]]['value'], '1000')
+        self.case.store(candidate, saved['sha256'])
+        duplicate = deepcopy(next(r for r in candidate['pages'][PAGES[5]] if r['id']=='revenue|reported|restated'))
+        duplicate['values']['period']['2026-09-30'] = refs[key]
+        candidate['pages'][PAGES[5]].append(duplicate)
+        with self.assertRaisesRegex(ValueError, '竞争结果'):
+            slots(candidate['pages'])
 
     def test_full_recalculation_cannot_drop_prior_period_by_default(self):
         saved = self.case.store(self.full('2026Q2'))
@@ -418,7 +429,29 @@ class BoundaryTests(unittest.TestCase):
             self.assertEqual(cell['value'], '620')
             self.assertEqual(cell['effect_amounts'], {'effect1':'-10'})
 
-    def test_segment_period_and_layers(self):
+    def test_first_quarter_can_request_later_published_partition_without_extra_output(self):
+        m,n=self.m,self.n
+        packet=json.loads((self.root/'data/TEST/fictional.json').read_text())
+        bid='revenue_2026Q1'
+        rec=next(r for r in packet['records'] if r['id']==m['bindings'][bid]['selected_record_id'])
+        rec['context']['period'].update(label='2026H1',end='2026-06-30')
+        rec['value'].update(raw='2057',decimal='2057')
+        self.add('revenue','h1',bid,rec)['period'].update(end='2026-06-30',kind='half',slot=1,label='2026H1')
+        del m['bindings'][bid],m['value_conventions'][bid],n['targets'][bid],m['period_comparability']['revenue']
+        m['period_comparability']['recover']=self.group([self.ref('h1'),self.ref('revenue_2026Q2')])
+        self.update(packet)
+        first=self.read('revenue','period',period='2026Q1')
+        self.assertEqual((first['value'],first['origin']),('1028','derived'))
+        self.assertEqual(json.loads((self.root/'generation.json').read_text())['requested_bindings'],['h1','revenue_2026Q2'])
+        candidate=json.loads((self.root/'candidate.json').read_text())
+        key=('revenue','reported','period','2026-03-31')
+        self.assertEqual(list(slots(candidate['pages'])),[key])
+        longer=self.case.run_request([self.case.target('revenue',('period',),'reported')],'2026Q1','2026Q2')
+        self.assertEqual(longer['cells'][slots(longer['pages'])[key]],first)
+        m['period_comparability']['recover']['state']='pending'
+        self.assertIsNone(self.read('revenue','period',period='2026Q1')['value'])
+
+    def segment_fixture(self):
         m,d=self.m,self.root/'data'
         packet=json.loads((d/'TEST/fictional.json').read_text())
         for i,mid in enumerate(['revenue','group_net_income']):
@@ -437,10 +470,56 @@ class BoundaryTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     cfg.validate_mapping(m)
         dump(self.mp,m)
+
+    def test_segment_period_and_layers(self):
+        self.segment_fixture()
         value=self.full()
         rows={row['metric']:row for row in value['pages']['分部业绩']}
         for metric in ('group_net_income__segment_test','group_net_income__segment_test_share'):
             self.assertIsNotNone(value['cells'][rows[metric]['values']['period']['2026-09-30']]['value'])
+
+    def test_segment_roles_are_explicit_and_margin_does_not_require_company_profit(self):
+        self.segment_fixture()
+        m=self.m
+        segment=m['segment_scopes']['a']
+        for role in ('revenue','group_net_income'):
+            old=role+'__segment_test'
+            new='east_'+role
+            m['metrics'][new]=m['metrics'].pop(old)
+            bid=old+'_2026Q3'
+            m['bindings'][bid]['metric']=new
+            segment['segment'][role]=self.ref(bid)
+        def read_rows():
+            dump(self.mp,m)
+            value=self.full()
+            return {r['metric']:value['cells'][r['values']['period']['2026-09-30']] for r in value['pages']['分部业绩']}
+        rows=read_rows()
+        self.assertEqual(len(rows),6)
+        self.assertEqual(rows['east_revenue']['value'],'20')
+        self.assertIsNotNone(rows['east_group_net_income_share']['value'])
+        del segment['company']['group_net_income']
+        rows=read_rows()
+        self.assertEqual(rows['east_group_net_income_margin']['value'],'1')
+        self.assertEqual(rows['east_group_net_income_share']['reason'],'scope_pending')
+        segment['state']='pending'
+        self.assertEqual(read_rows()['east_group_net_income_margin']['reason'],'scope_pending')
+
+    def test_chart_collects_qualified_limits_from_the_actual_operands(self):
+        import shutil
+        import subprocess
+        node=shutil.which('node')
+        if not node:
+            self.skipTest('Node unavailable for offline chart function check')
+        html=Path(page.__file__).with_name('worksheet.html').read_text()
+        collect=html[html.index('const limitCache'):html.index('function salientLimits')]
+        text='本分部含内部交易，分母使用抵销后的集团总收入。'
+        data={'cells':{
+            'share':dict(qualification=dict(state='comparable',limits=[text]),has_limitations=True),
+            'derived':dict(calculation=dict(operands=['share','share'])),
+            'other':dict(qualification=dict(state='comparable',limits=['其他期间']))}}
+        script='const data='+json.dumps(data)+';\n'+collect+'\nconsole.log(JSON.stringify(limits("derived")));'
+        output=subprocess.check_output([node,'-e',script],text=True)
+        self.assertEqual(json.loads(output),[text])
 
     def test_mixed_securities(self):
         m,n,d=self.m,self.n,self.root/'data'
@@ -529,12 +608,18 @@ class BoundaryTests(unittest.TestCase):
         self.assertIsNone(self.read('revenue','yoy')['value'])
         metadata['issuer_yoy']=dict(comparison='Year-over-year',sign='decrease')
         groups['yoy']['reported_growth_binding']=self.ref('growth')
-        self.assertEqual(Decimal(self.read('revenue','yoy')['value']),Decimal('-0.05'))
+        result=self.read('revenue','yoy')
+        self.assertEqual((result['value'],result['reason']),(None,'scope_pending'))
+        self.assertNotIn('amount_path',result)
+        self.assertIn('issuer_growth_reference',result)
         self.assertEqual(json.loads((self.root/'generation.json').read_text())['arithmetic_and_references']['arithmetic_failures'],[])
         source = next(cell for cell in json.loads((self.root/'candidate.json').read_text())['cells'].values()
                       if cell.get('inputs') == [rate['id']])
         self.assertEqual(source['origin'], 'derived')
+        self.assertEqual(Decimal(source['value']),Decimal('-0.05'))
         self.assertIn('−1', source['formula'])
+        groups['yoy']['state']='comparable'
+        self.assertAlmostEqual(float(self.read('revenue','yoy')['value']),1030/1026-1)
         metadata['issuer_yoy']['comparison']='different period'
         groups['yoy']['reported_growth_binding']=self.ref('growth')
         with self.assertRaisesRegex(ValueError, '原始表头'):
@@ -579,6 +664,17 @@ class BoundaryTests(unittest.TestCase):
         with self.subTest('selection'):
             self.assertIsNone(self.read('revenue','period',period='2026Q2')['value'])
         with self.subTest('issuer'):
-            self.assertEqual(Decimal(self.read('revenue','yoy')['value']),Decimal('-0.05'))
+            self.assertEqual(self.read('revenue','yoy')['reason'],'scope_pending')
+            groups['yoy']['state']='comparable'
+            bid='revenue_2026Q3'
+            n['targets'].pop(bid)
+            m['value_conventions'].pop(bid)
+            b=self.add('revenue',bid,bid,dash)
+            b['state']='bound_text'
+            groups['yoy']=self.group([self.ref('revenue_2025Q3'),self.ref(bid)],
+                                     usage='issuer_yoy',reported_growth_binding=self.ref('growth'))
+            result=self.read('revenue','yoy')
+            self.assertEqual(Decimal(result['value']),Decimal('-0.05'))
+            self.assertIn('amount_path',result)
             log=json.loads((self.root/'generation.json').read_text())
             self.assertEqual(log['arithmetic_and_references']['arithmetic_failures'],[])

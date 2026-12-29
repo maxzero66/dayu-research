@@ -61,6 +61,14 @@ class MeetingCatalogTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '文件版本'):
             c.read_catalog(self.root)
 
+    def test_title_delimiters_only_escaped_in_view(self):
+        title = '股东会 | 2026\r\n下午场'
+        self.event['title'] = title
+        self.track(title=title)
+        c.publish(self.data, 'new', self.root)
+        self.assertIn('股东会 &#124; 2026<br>下午场', (self.root / c.VIEW).read_text())
+        self.assertEqual(c.read_catalog(self.root)[0]['events'][0]['title'], title)
+
     def test_reject_wrong_meeting_and_unheld(self):
         for changes in [dict(company='乙'), dict(kind='年度股东大会'), dict(meeting_date='2026-09-10'),
                         dict(title='其他会议'), dict(status='已取消'),
@@ -106,3 +114,105 @@ class MeetingCatalogTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '接续版本'):
             c.publish(self.data, base, self.root)
         self.assertEqual(before, (self.root / c.FOLLOWUP).read_bytes())
+
+    def prepare_transfer(self):
+        old = dict(self.event)
+        old.pop('meeting_kind')
+        other = dict(old, event_id='keep', title='其他已核活动')
+        self.put(public.FOLLOWUP, dict(events={'local-demo': old, 'keep': other}))
+        source = public.publish(dict(self.data, events=[old, other]), 'new', self.root)
+        self.put(public.FOLLOWUP, dict(events={'local-demo': self.event, 'keep': other}))
+        existing = dict(self.event, event_id='existing')
+        self.put(c.FOLLOWUP, dict(schema_version='0.1.0', companies={},
+                                  events={'local-demo': self.record, 'existing': self.record}))
+        target = c.publish(dict(self.data, events=[existing]), 'new', self.root)
+        path = 'records/reviews/demo/transfer.json'
+        decision = dict(user_instruction='将示例 local-demo 移交股东大会', public_event=old,
+                        meeting_event=dict(self.event, review_paths=[self.record['evidence'], path]),
+                        public_sha256=source['json_sha256'], meetings_sha256=target['json_sha256'],
+                        updated_on='2026-10-21')
+        self.put(path, decision)
+        return path, decision
+
+    def test_transfer_follows_unique_alias_and_prevents_double_listing(self):
+        path, decision = self.prepare_transfer()
+        state = json.loads((self.root / c.FOLLOWUP).read_bytes())
+        state['events']['meeting'] = dict(state['events'].pop('local-demo'), ir_event_id='local-demo')
+        self.put(c.FOLLOWUP, state)
+        target, checks = c.read_catalog(self.root)
+        duplicate = dict(decision['meeting_event'], event_id='meeting')
+        target['events'].append(duplicate)
+        with self.assertRaisesRegex(ValueError, 'ID 冲突'):
+            c.publish(target, checks['json_sha256'], self.root)
+        c.transfer(path, root=self.root)
+        target, checks = c.read_catalog(self.root)
+        self.assertIn(decision['meeting_event'], target['events'])
+        self.assertEqual(json.loads((self.root / c.FOLLOWUP).read_bytes()), state)
+        target['events'].append(duplicate)
+        with self.assertRaisesRegex(ValueError, 'ID 冲突'):
+            c.publish(target, checks['json_sha256'], self.root)
+        state['events']['local-demo'] = dict(self.record, ir_event_id='ambiguous')
+        with self.assertRaisesRegex(ValueError, '重复关联'):
+            c.meetings.validate(state)
+
+    def test_transfer_requires_decision_same_event_versions_and_both_baselines(self):
+        path, decision = self.prepare_transfer()
+        new = decision['meeting_event']
+        wrong = dict(self.asset, sha256='0' * 64)
+        for change in (dict(user_instruction=' '), dict(public_sha256='f' * 64),
+                       dict(meetings_sha256='new'), dict(updated_on='2025-10-10'),
+                       dict(public_event=dict(decision['public_event'], title='未核版本')),
+                       dict(meeting_event=dict(new, materials=[wrong])),
+                       dict(meeting_event=dict(new, event_id='different')),
+                       dict(meeting_event=dict(new, review_paths=[self.record['evidence']]))):
+            self.put(path, dict(decision, **change))
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                c.transfer(path, root=self.root)
+            self.assertFalse((self.root / material_catalog.TRANSFER).exists())
+        self.put(path, decision)
+        self.put(c.FOLLOWUP, dict(schema_version='0.1.0', companies={},
+                                  events={'local-demo': dict(self.record, ir_event_id='other'),
+                                          'existing': self.record}))
+        with self.assertRaisesRegex(ValueError, '同一场股东大会'):
+            c.transfer(path, root=self.root)
+        self.assertEqual(material_catalog.digest(self.root / public.CATALOG), decision['public_sha256'])
+        self.assertEqual(material_catalog.digest(self.root / c.CATALOG), decision['meetings_sha256'])
+
+    def test_transfer_resumes_after_each_replacement_and_preserves_unrelated_events(self):
+        path, decision = self.prepare_transfer()
+        prior = {p: (self.root / p).read_bytes() for p in (c.FOLLOWUP, public.FOLLOWUP, path, self.record['evidence'])}
+        replaced = []
+
+        def interrupt(file, content):
+            material_catalog.write_bytes(file, content)
+            replaced.append(file.relative_to(self.root.resolve()))
+            raise OSError('中断')
+
+        for expected in (public.VIEW, public.CATALOG, c.VIEW, c.CATALOG):
+            with patch.object(c, 'write_bytes', interrupt), self.assertRaises(OSError):
+                c.transfer(path, root=self.root)
+            self.assertEqual(replaced[-1], expected)
+            for module in (public, c):
+                with self.assertRaisesRegex(ValueError, '移交未完成'):
+                    module.read_catalog(self.root)
+                with self.assertRaisesRegex(ValueError, '移交未完成'):
+                    module.publish(self.data, 'new', self.root)
+            self.put(path, dict(decision, updated_on='2026-10-22'))
+            with self.assertRaisesRegex(ValueError, '原移交'):
+                c.transfer(path, root=self.root)
+            self.put(path, decision)
+        view = self.root / c.VIEW
+        original = view.read_bytes()
+        view.write_bytes(original + b' ')
+        with self.assertRaisesRegex(ValueError, '另行变更'):
+            c.transfer(path, root=self.root)
+        view.write_bytes(original)
+        result = c.transfer(path, root=self.root)
+        self.assertFalse((self.root / material_catalog.TRANSFER).exists())
+        for module, name, ids in ((public, 'public', ['keep']), (c, 'meetings', ['existing', 'local-demo'])):
+            data, checks = module.read_catalog(self.root)
+            self.assertEqual(checks, result[name])
+            self.assertEqual([e['event_id'] for e in data['events']], ids)
+        self.assertEqual(c.read_catalog(self.root, event_ids=['local-demo'])[0]['events'], [decision['meeting_event']])
+        for p, raw in prior.items():
+            self.assertEqual((self.root / p).read_bytes(), raw)

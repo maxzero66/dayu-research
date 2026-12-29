@@ -136,9 +136,25 @@ class SelectedRequestTests(unittest.TestCase):
         self.assertTrue(second['request']['full_display'])
         self.assertEqual(second['request']['full_period_ends'],['2026-09-30'])
         self.assertTrue(slots(first['pages']).keys()<=slots(second['pages']).keys())
-        self.store(second,saved['sha256'])
+        saved=self.store(second,saved['sha256'])
         with self.assertRaisesRegex(ValueError,'不能降低完整展示'):
             self.run_request([self.target('shares_outstanding',('point',),'reported')],None,None,rebuild=True)
+        args[args.index('2026-11-06')]='2026-11-07'
+        with redirect_stdout(io.StringIO()):generate([*args,'--rebuild-current'])
+        rebuilt=json.loads((self.root/'candidate.json').read_text())
+        self.assertTrue(rebuilt['request']['full_display'])
+        self.assertEqual(rebuilt['financial_review'],'not_certified')
+        self.assertEqual(rebuilt['basis_current_sha256'],saved['sha256'])
+        self.assertTrue(slots(first['pages']).keys()<=slots(rebuilt['pages']).keys())
+        points=rebuilt['pages']['指定指标'][0]['values']['point']
+        self.assertEqual(list(points),['2026-11-07'])
+        self.assertEqual(rebuilt['cells'][points['2026-11-07']]['period']['instant'],'2026-09-30')
+        points['2026-11-06']=points.pop('2026-11-07')
+        with self.assertRaisesRegex(ValueError,'时点输出列'):
+            self.store(rebuilt,saved['sha256'])
+        points['2026-11-07']=points.pop('2026-11-06')
+        receipt=self.store(rebuilt,saved['sha256'])
+        self.assertEqual(current.load(receipt['path'],receipt['sha256'])['pages'],rebuilt['pages'])
 
     def test_append_preserves_existing_coverage_and_failed_store_is_unchanged(self):
         first=self.run_request([self.target('revenue')]);saved=self.store(first)

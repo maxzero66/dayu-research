@@ -7,7 +7,9 @@ from unittest.mock import patch
 
 from jsonschema import ValidationError
 
+from src.tasks import material_catalog
 from src.tasks.ir_public_events import catalog as c
+from src.web_transcript import events
 
 
 class CatalogTest(unittest.TestCase):
@@ -48,6 +50,15 @@ class CatalogTest(unittest.TestCase):
         entries = {e['event_id']: dict(e, event_date_original=e['event_date']) for e in self.data['events']}
         self.put(c.FOLLOWUP, json.dumps({'events': entries}))
 
+    def test_tracking_key_is_sufficient_but_conflicting_echo_fails(self):
+        row = dict(self.event)
+        del row['event_id']
+        self.put(c.FOLLOWUP, json.dumps(dict(events={'a': row})))
+        c.publish(self.data, 'new', self.root)
+        self.put(c.FOLLOWUP, json.dumps(dict(events={'a': dict(row, event_id='other')})))
+        with self.assertRaisesRegex(ValueError, '跟进身份'):
+            c.read_catalog(self.root)
+
     def test_bootstrap_exact_then_idempotent(self):
         self.put(c.VIEW, c.render(self.data).decode())
         before = self.view.stat().st_mtime_ns
@@ -83,6 +94,33 @@ class CatalogTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '历史'):
             c.publish(dict(self.data, events=[]), new_base, self.root)
         self.assertEqual(c.read_catalog(self.root)[0]['events'][0]['event_id'], 'a')
+
+    def test_select_only_follows_requested_rows_but_verifies_both_catalog_files(self):
+        path = self.put('1财报/乙/原件.md', '乙')
+        other = dict(self.event['materials'][0], path='1财报/乙/原件.md', sha256=c.digest(path),
+                     audio_sha256=None)
+        self.data['events'].append(dict(self.event, event_id='b', company='乙', materials=[other]))
+        self.track()
+        version = c.publish(self.data, 'new', self.root)['json_sha256']
+        with patch.object(material_catalog, 'digest', wraps=c.digest) as digest:
+            checks, rows = events.select(self.root, ['a'])
+            self.assertEqual(checks['json_sha256'], version)
+            self.assertEqual(checks['verified_event_ids'], ['a'])
+            self.assertEqual([e['event_id'] for e in rows], ['a'])
+            self.assertNotIn(path, [call.args[0] for call in digest.call_args_list])
+        path.write_text('乙的未核改版')
+        self.assertEqual(c.read_catalog(self.root, event_ids=['a'])[0]['events'], [self.event])
+        for action in (lambda: events.select(self.root, ['b']), lambda: c.read_catalog(self.root),
+                       lambda: c.publish(self.data, version, self.root)):
+            with self.assertRaisesRegex(ValueError, '文件版本'):
+                action()
+        with self.assertRaisesRegex(ValueError, '没有活动'):
+            events.select(self.root, ['unknown'])
+        path.unlink()
+        self.assertEqual(events.select(self.root, ['a'])[0]['materials'], 3)
+        self.view.write_text('另一版本')
+        with self.assertRaisesRegex(ValueError, '不一致'):
+            events.select(self.root, ['a'])
 
     def test_invalid_inputs_before_publish(self):
         for changes in [dict(event_date='2026-02-30'), dict(company='错配'), dict(event_id='未知'),

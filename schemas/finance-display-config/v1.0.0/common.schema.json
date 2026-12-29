@@ -207,6 +207,16 @@
                 "null"
               ]
             },
+            "scale_conversion": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["reported_scale", "factor", "basis"],
+              "properties": {
+                "reported_scale": {"type": ["string", "null"]},
+                "factor": {"type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?$"},
+                "basis": {"$ref": "#/$defs/text"}
+              }
+            },
             "currency": {
               "type": [
                 "string",

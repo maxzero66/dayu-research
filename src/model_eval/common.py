@@ -11,6 +11,7 @@ import re
 import subprocess
 import tempfile
 from typing import Any
+from uuid import uuid4
 
 from src.research_tools.artifacts import (
     _finite_float,
@@ -214,6 +215,14 @@ def extract_json_object(
     return None, "无法从 final_answer 解析出合法严格 JSON 对象"
 
 
+def score_output_dir(run_dir: Path, suites: list[str]) -> Path:
+    """Fill missing first scores in place, preserving any existing assessment as cited."""
+    if any((run_dir / f"{suite}_{name}").exists()
+           for suite in suites for name in ("scores.json", "report.md")):
+        return run_dir / f"rescore-{uuid4().hex}"
+    return run_dir
+
+
 def load_run_plan_for_suite(run_dir: Path, suite: str) -> tuple[dict[str, list[str]] | None, bool]:
     """Read `<run_dir>/run_plan.json` if present.
 
@@ -402,6 +411,7 @@ __all__ = [
     "load_run_plan_for_suite",
     "parse_target_spec",
     "save_json",
+    "score_output_dir",
     "sha256_file",
     "verify_fixture_suite",
     "within_directory",

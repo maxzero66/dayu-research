@@ -43,7 +43,7 @@
 
 Portfolio 的六项金额可分别请求 `revenue`、`gross_profit`、`operating_profit`、`parent_net_income`、`cfo`、`fcf` 的 Normalized `ltm/ltm_yoy`；五项比率请求 `gross_margin`、`operating_margin`、`parent_net_margin`、`cfo_margin`、`fcf_margin` 的 Normalized `ltm`。股数另请求已映射时点 `shares_outstanding` 的 Reported `point`。这些 ID 需要逐公司配置核定，接口存在不代表已有公司配置或数值。
 
-精简候选走相同审核、`store`、`render` 入口；已有 current 时，生成阶段先合并同输入身份下未改变的覆盖，再提交新候选审核。保存不能丢失原覆盖。输入身份变化或共享节点冲突时明确拒绝自动增补；已有精简范围可用 `--rebuild-current` 完整重算并重新审核。处理方式见 [current 契约](CURRENT.md#精简范围与增补)。
+精简候选走相同审核、`store`、`render` 入口；已有 current 时，生成阶段先合并同输入身份下未改变的覆盖，再提交新候选审核。保存不能丢失原覆盖。输入身份变化或共享节点冲突时拒绝自动增补。重建精简范围使用 `--request … --rebuild-current`，完整展示连同已增补的指定指标重建时在完整生成命令中只加 `--rebuild-current`。重建后重新审核，范围核对见 [current 契约](CURRENT.md#精简范围与增补)。
 
 ## 载体范围
 

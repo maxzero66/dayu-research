@@ -13,6 +13,12 @@
       "type": "string",
       "format": "date-time"
     },
+    "exit_versions": {
+      "type": "object",
+      "description": "按稳定 ID 保存最近退出序号，重新准入、修改及删除时核对并发变化。",
+      "propertyNames": {"$ref": "#/$defs/text"},
+      "additionalProperties": {"type": "integer", "minimum": 1}
+    },
     "items": {
       "type": "array",
       "items": {

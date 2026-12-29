@@ -72,14 +72,21 @@ class EventTests(unittest.TestCase):
                       evidence=entry["review_paths"][0])
         followup = dict(schema_version="0.1.0", companies={}, events={key: record})
         data = json.loads((self.root / catalog.CATALOG).read_bytes())
-        if transfer:
-            data["events"] = []
-            (self.root / catalog.CATALOG).write_text(json.dumps(data))
-            (self.root / catalog.VIEW).write_bytes(catalog.render(data))
-        data["events"] = [entry]
         (self.root / meetings.FOLLOWUP).write_text(json.dumps(followup))
-        (self.root / meetings.CATALOG).write_text(json.dumps(data))
-        (self.root / meetings.VIEW).write_bytes(meetings.render(data))
+        if transfer:
+            tracked = {"events": {key: dict(self.event, meeting_kind=kind)}}
+            (self.root / catalog.FOLLOWUP).write_text(json.dumps(tracked))
+            path = "records/reviews/test/transfer.json"
+            entry["review_paths"] = [record["evidence"], path]
+            decision = dict(user_instruction=f"请把 {key} 原 ID 移交股东大会", public_event=self.event,
+                            meeting_event=entry, updated_on=data["updated_on"], meetings_sha256="new",
+                            public_sha256=self.args["catalog_sha256"])
+            (self.root / path).write_text(json.dumps(decision))
+            meetings.transfer(path, root=self.root)
+        else:
+            data["events"] = [entry]
+            (self.root / meetings.CATALOG).write_text(json.dumps(data))
+            (self.root / meetings.VIEW).write_bytes(meetings.render(data))
         return dict(source="meetings", event_id=key, reading_sha256=item["sha256"],
                     catalog_sha256=catalog.digest(self.root / meetings.CATALOG))
 
@@ -106,6 +113,122 @@ class EventTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "首页"):
             library.catalog(root=other, source="all")
         self.assertEqual(library.ROOT, self.root)
+
+    def test_complementary_readings_keep_separate_reviewed_pages(self):
+        raw = self.raw.with_name("问答.md")
+        raw.write_text("Questions?")
+        answer = self.item(raw, "reading")
+        self.text.update(preference_basis="开场发言")
+        answer.update(preference_basis="现场问答")
+        self.event["materials"].append(answer)
+        self.save()
+        src = self.src.with_name("问答对照.md")
+        src.write_text(self.src.read_text().replace("Hello", "Questions?").replace("你好。", "有问题吗？")
+                       .replace("# Example", "# Example · 问答"))
+        args = dict(self.args, reading_sha256=answer["sha256"])
+        self.assertEqual(self.row()["status"], "待核")
+        library.apply(library.build([self.src], **self.args))
+        first, = json.loads(self.cfg.read_bytes())["reports"]
+        opening = (self.out / first["html"]).read_bytes()
+        with self.assertRaisesRegex(ValueError, "互补稿"):
+            library.build([src], **args)
+        with self.assertRaisesRegex(ValueError, "互补稿"):
+            library.build([src], complementary=True, **self.args)
+        with self.assertRaisesRegex(ValueError, "旧篇"):
+            library.build([self.src], complementary=True, **args)
+        plan = library.build([src], complementary=True, **args)
+        self.assertNotIn(first["html"], json.loads(plan.read_bytes())["targets"])
+        draft = src.read_bytes()
+        src.write_bytes(draft + b" ")
+        with self.assertRaisesRegex(ValueError, "稿件或录音已变化"):
+            library.apply(plan)
+        self.assertEqual(json.loads(self.cfg.read_bytes())["reports"], [first])
+        src.write_bytes(draft)
+        library.apply(plan)
+        row = self.row()
+        self.assertEqual(row["status"], "同版")
+        a, b = row["candidates"]
+        self.assertEqual(a["html"], first["html"])
+        self.assertNotEqual(a["html"], b["html"])
+        self.assertEqual([a["reading_sha256"], b["reading_sha256"]],
+                         [self.text["sha256"], answer["sha256"]])
+        home = BeautifulSoup((self.out / "index.html").read_bytes(), "html.parser")
+        self.assertCountEqual([tag["href"] for tag in home.select("a.item")], [a["html"], b["html"]])
+        self.assertIn("Questions?", (self.out / b["html"]).read_text())
+        with self.assertRaisesRegex(ValueError, "互补稿"):
+            library.build([src], complementary=True, **args)
+        with self.assertRaisesRegex(ValueError, "多篇"):
+            library.build([src], local_id=a["localId"], **args)
+        raw.write_text("Further questions?")
+        answer.update(self.item(raw, "reading"))
+        self.event["materials"].reverse()
+        self.save()
+        args = dict(self.args, reading_sha256=answer["sha256"])
+        row = self.row()
+        self.assertEqual(row["status"], "待核")
+        self.assertEqual([c["status"] for c in row["candidates"]], ["同版", "旧版"])
+        moved = src.rename(src.with_name("修订对照稿.md"))
+        moved.write_text(moved.read_text().replace("Questions?", "Further questions?").replace("有问题吗？", "还有问题吗？"))
+        with self.assertRaisesRegex(ValueError, "local-id"):
+            library.build([moved], **args)
+        with self.assertRaisesRegex(ValueError, "互补稿"):
+            library.build([moved], complementary=True, **args)
+        library.apply(library.build([moved], local_id=b["localId"], **args))
+        self.assertEqual((self.out / a["html"]).read_bytes(), opening)
+        self.assertIn("Further questions?", (self.out / b["html"]).read_text())
+        self.assertEqual(self.row()["status"], "同版")
+        self.assertEqual([c["html"] for c in self.row()["candidates"]], [a["html"], b["html"]])
+        checks, rows = library.events.select(self.root)
+        rows[0]["category"] = "年度股东大会"
+        with patch.object(library.events, "select", return_value=(checks, rows)):
+            library.apply(library.restyle())
+        for entry in (a, b):
+            page = BeautifulSoup((self.out / entry["html"]).read_text(), "html.parser")
+            self.assertEqual(page.body["data-category"], "年度股东大会")
+
+    def test_provider_without_public_url_and_invalid_sources(self):
+        original = self.src.read_text()
+
+        def set_source(value):
+            self.src.write_text(original.replace("[稿件](https://example.org/a)", value))
+
+        for bad in ("", "[本地](原件.md)", "[坏链](https://)", "[坏链](", "https://bad", "example.org",
+                    "1财报/Example/原件.md", "../private", "C:\\temp\\note.txt", "<https://>"):
+            with self.subTest(source=bad), self.assertRaises(ValueError):
+                set_source(bad)
+                library.build([self.src], **self.args)
+        set_source("主办方提供")
+        self.event["source_url"] = "https://example.org/event"
+        self.save()
+        with self.assertRaisesRegex(ValueError, "公开入口"):
+            library.build([self.src], **self.args)
+        self.event["source_url"] = None
+        self.save()
+        library.apply(library.build([self.src], **self.args))
+        rep, = json.loads(self.cfg.read_bytes())["reports"]
+        data = json.loads((self.out / rep["data"]).read_bytes())
+        self.assertEqual((data["sourceLabel"], data["sourceUrl"]), ("主办方提供", ""))
+        self.assertEqual(self.row()["status"], "同版")
+
+    def test_numeric_chinese_answer_keeps_its_speaker(self):
+        prefix = ("# 对谈\n会议日期：2026-03-02。资料：问答。\n正文语言：中文\n来源：主办方提供\n"
+                  "\n## 全文\n\n### 未定位 记者\n\n实际占比？\n\n### 未定位 经理 · 第 2 页\n\n")
+        for bad in ("", "。", "%", "25% more", "25%。\n\nAnswer"):
+            with self.subTest(answer=bad), self.assertRaisesRegex(ValueError, "中文原文"):
+                site.parse_markdown(prefix + bad)
+        for value in ("0", "−0.1％。", "+1,234.56", "25%。"):
+            with self.subTest(answer=value):
+                self.raw.write_text("实际占比？\n\n" + value)
+                self.text.update(self.item(self.raw, "reading"))
+                self.save()
+                self.src.write_text(prefix + value)
+                library.apply(library.build([self.src], **self.args))
+                rep, = json.loads(self.cfg.read_bytes())["reports"]
+                page = BeautifulSoup((self.out / rep["html"]).read_text(), "html.parser")
+                question, answer = json.loads(page.select_one("#payload").string)["segments"]
+                self.assertEqual(question["cn"], "实际占比？")
+                self.assertEqual((answer["speaker"], answer["cn"]), ("经理 · 第 2 页", value))
+                self.assertIsNone(answer["en"])
 
     def test_reviewed_chinese_attachment_keeps_its_own_identity(self):
         args = self.meeting(attachment=True)
@@ -148,8 +271,8 @@ class EventTests(unittest.TestCase):
     def test_transfer_during_combined_read_requires_retry(self):
         read = catalog.read_catalog
 
-        def transfer(root):
-            result = read(root)
+        def transfer(root, **kwargs):
+            result = read(root, **kwargs)
             self.meeting(transfer=True)
             return result
 

@@ -15,6 +15,7 @@
 | `schema_version` / `kind` | 固定 `1.0` / `normalize_admission` |
 | `subject_id` | 与 Normalize 及全部 Raw 包的主体 ID 相同 |
 | `timezone` | 必填有效 IANA 时区，采用本次资格核查任务确定的时区，例如 `Asia/Shanghai` |
+| `records[].target_period_timezone` | 仅带时刻的时点目标可填。沿用已核判断的其他 IANA 时区时，按原审核依据填写，例如 `America/New_York` |
 | `review_ref` | 本轮资格核查及具体审核材料入口 |
 | `records[].id` | 稳定 Normalize 判断 ID；每个 ID 只出现一次 |
 | `category` | 按下表填写审核分类 |
@@ -33,7 +34,9 @@
 
 `raw_dependencies[].status` 使用 `confirmed` 或 `pending`，表示实际取数核定结果。待保存判断的全部依赖必须为 `confirmed`，存在于本次实际 Raw 集合且内容哈希相符。必要 Raw 尚未确认时保留该判断在审核包；不撤出其他独立、已核的 Raw 或已获批准判断。
 
-核对时点目标时，Raw 的纯日期保持原日；带时区日期时间按清单 `timezone` 换算成日后，与 Normalize 的 `period.instant` 比较。禁止截取时间戳前十个字符代替时区转换。保持 Raw 原值和时间戳不变；累计/单季仍按实际起止日期核对。缺失或无效时区直接拒绝清单。
+逐判断核对依赖所在的来源。正式读取核查目标来源及该判断的 `sources[].source_id`，同源的多条依赖只需覆盖一次。两者未覆盖的依赖会阻止准入。按实际证据补齐引用并重核批准版本，禁止删去必要依赖或未经授权修改冻结记录。
+
+核对时点目标时，Raw 的纯日期保持原日。带时刻的目标按本条 `target_period_timezone` 换算成日，省略时用清单 `timezone`，再与 Normalize 的 `period.instant` 比较。禁止截取时间戳或倒推时区凑日期。保持 Raw 原值和时间戳不变，累计、单季仍按实际起止日期核对。目标核定时区不改变公开截止或显示日期。
 
 规范 JSON 使用 UTF-8、`ensure_ascii=False`、按键排序、无多余空白、禁止非有限数。调用 [normalize_admission.py](../../normalize_admission.py) 的 `digest(record)` 生成判断哈希；Raw 依赖使用 `raw_digest(packet, record)`，计算对象为 `{"subject": packet.subject, "source": packet.source, "record": record}`，绑定来源身份及上下文。任何内容变化后核定实际影响和批准范围，再更新清单；禁止仅重新计算哈希冒充重新审核。
 

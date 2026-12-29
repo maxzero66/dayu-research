@@ -135,7 +135,9 @@ class JobTests(unittest.TestCase):
                     self.assertTrue(prompt.endswith(user))
                     self.assertIn('公司登记分工',prompt)
                     self.assertIn('研究取数与截止',prompt)
-                    self.assertIn('定性与估值的独立挑战',prompt)
+                    self.assertIn('交付定性分析或估值报告时，按“研究原则挑战与独立复核”执行',prompt)
+                    self.assertIn('涉及研究判断时由原作者逐问作答',prompt)
+                    self.assertIn('无法安排独立复核时，由作者按复核要求另行复查',prompt)
                     self.assertIn('非独立复查及原因',prompt)
                     self.assertIn('用户明确输入优先',prompt)
                     self.assertIn('未填写的可选项采用本轮协议内置默认值',prompt)
@@ -327,6 +329,10 @@ class JobTests(unittest.TestCase):
         with patch.object(self.jobs.connection, 'status', return_value={'available': False, 'message': '合成离线'}), patch('src.website.jobs.subprocess.run') as process:
             self.jobs.run_one(); process.assert_not_called()
         self.assertEqual(self.jobs.get(other['id'])['status'], 'failed')
+        with patch.object(self.jobs.connection, 'submit') as send:
+            self.assertEqual(self.jobs.submit(other)['status'], 'failed')
+            self.assertFalse(self.jobs.run_one())
+            send.assert_not_called()
 
     def test_queue_timeout_is_unknown_and_never_automatically_retried(self):
         import subprocess

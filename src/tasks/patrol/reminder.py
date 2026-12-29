@@ -85,10 +85,11 @@ def send_due(control, data, sender=send):
         return None
     try:
         result = sender(control, data, message(control, data, wake_id, probe))
-        receipt.update(returncode=result.returncode, stdout=result.stdout[-1500:], stderr=result.stderr[-1500:])
+        receipt['returncode'] = result.returncode
         receipt['state'] = 'queued' if result.returncode == 0 else 'send_failed'
     except Exception as exc:
-        receipt.update(error=str(exc), state='send_result_unknown')
+        # Exceptions can include the full command, message and raw subprocess output.
+        receipt.update(error=type(exc).__name__, state='send_result_unknown')
     with (control.path.parent / 'wake.jsonl').open('a') as out:
         out.write(json.dumps(receipt, ensure_ascii=False) + '\n')
     def finish(current):

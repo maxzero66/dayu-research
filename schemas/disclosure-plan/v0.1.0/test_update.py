@@ -82,6 +82,49 @@ class PlanUpdateTests(unittest.TestCase):
             update.update_plan(self.path, [{'id': before['id'], 'before': before, 'after': None}], NOW)
         self.assertEqual(saved, self.path.read_bytes())
 
+    def test_delayed_creation_cannot_revive_an_exited_id(self):
+        item = self.plan['items'][0]
+        self.path.unlink()
+        create = {'id': item['id'], 'before': None, 'after': item}
+        remove = {'id': item['id'], 'before': item, 'after': None}
+        unrelated = {**item, 'id': 'other', 'target': {'category': 'P', 'name': '演示'}}
+        other = {'id': 'other', 'before': None, 'after': unrelated}
+        for change in (create, create, remove, remove):
+            update.update_plan(self.path, [change], NOW)
+        saved = self.path.read_bytes()
+        for when in (NOW, '2026-11-01T10:00:00+08:00', '2026-11-03T10:00:00+08:00'):
+            with self.subTest(when=when), self.assertRaisesRegex(ValueError, '退出'):
+                update.update_plan(self.path, [other, create], when)
+            self.assertEqual(self.path.read_bytes(), saved)
+
+        # Other IDs remain independent. A reviewed re-entry binds this ID's last exit.
+        plan = update.update_plan(self.path, [other], NOW)
+        self.assertEqual(plan['items'], [unrelated])
+        version = plan['exit_versions'][item['id']]
+        self.assertEqual(version, 1)
+        for invalid in (True, 0, '1', None):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, '退出序号'):
+                update.update_plan(self.path, [{**create, 'exit_version': invalid}], NOW)
+        reopen = {**create, 'exit_version': version}
+        for _ in range(2):
+            self.assertEqual(update.update_plan(self.path, [reopen], NOW)['items'], [unrelated, item])
+        # An identical re-entry is still a new generation. Stale updates and
+        # deletes cannot be distinguished from fresh ones by the item alone.
+        before = self.path.read_bytes()
+        edit = dict(remove, after=dict(item, notes='新安排'))
+        for stale in (remove, edit, dict(remove, exit_version=2)):
+            with self.subTest(stale=stale), self.assertRaisesRegex(ValueError, '退出序号'):
+                update.update_plan(self.path, [dict(other, before=unrelated, after=None), stale], NOW)
+            self.assertEqual(self.path.read_bytes(), before)
+        update.update_plan(self.path, [dict(edit, exit_version=version)], NOW)
+        fresh = dict(remove, before=edit['after'], exit_version=version)
+        exited = update.update_plan(self.path, [fresh], NOW)
+        self.assertEqual(update.update_plan(self.path, [fresh], NOW), exited)
+        self.assertEqual(exited['exit_versions'][item['id']], 2)
+        with self.assertRaisesRegex(ValueError, '退出'):
+            update.update_plan(self.path, [reopen], NOW)
+        self.assertEqual(json.loads(self.path.read_bytes()), exited)
+
     def test_invalid_candidate_does_not_replace_plan(self):
         before = self.plan['items'][0]
         saved = self.path.read_bytes()

@@ -74,6 +74,18 @@ class DocumentInfoTests(unittest.TestCase):
         self.assertIn('10月31日', result['subtitle'])
         self.assertIn('协议文件命名约定', next(row['value'] for row in result['details'] if row['label'] == '研究基准日'))
 
+    def test_report_cutoff_day_label_stays_separate_from_baseline(self):
+        path = 'output/report/X-公司定性分析-2026-12-01.md'
+        intro = '# 示例｜定性研究报告\n\n研究基准日：2026-12-01。'
+        for text, expected in [('信息截止日：2026-11-20。', '2026年11月20日'),
+                               ('信息截止日：2026-11-31。', None),
+                               ('\n\n## 正文\n\n信息截止日：2026-11-20。', None)]:
+            with self.subTest(text=text):
+                result = self.info(intro + text, kind='reports', path=path)
+                fields = {r['label']: r['value'] for r in result['details']}
+                self.assertEqual(fields.get('信息截至'), expected)
+                self.assertEqual(result['sort_key'], '2026-12-01')
+
     def test_revision_and_group_identity_are_conservative(self):
         first = self.info('# 示例｜公司定性分析\n\n0700.HK', kind='reports', path='output/report/0700-公司定性分析-20261031-v10.md')
         same = self.info('# 示例｜公司定性分析\n\n00700.HK', kind='reports', path='output/report/00700-公司定性分析-2026-10-30-v2.md')

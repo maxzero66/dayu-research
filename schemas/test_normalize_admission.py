@@ -137,6 +137,12 @@ class NormalizeAdmissionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '依赖或来源'):
             self.check()
 
+    def test_shared_target_source_is_checked_once(self):
+        self.entry['raw_dependencies'] += self.review['records'][1]['raw_dependencies']
+        self.record['sources'] = self.package['records'][2]['sources']
+        self.refresh()
+        self.check()
+
     def test_non_reported_raw_can_support_but_cannot_be_the_target(self):
         other = admission.load_json(HERE / 'research-data/v0.2.0/examples/minimal.json')
         other['subject'] = self.package['subject']
@@ -144,6 +150,12 @@ class NormalizeAdmissionTests(unittest.TestCase):
         dependency = {'record_id': record['id'], 'status': 'confirmed',
                       'record_sha256': admission.raw_digest(other, record)}
         self.entry['raw_dependencies'].append(dependency)
+        with self.assertRaisesRegex(ValueError, '未覆盖 Raw 依赖'):
+            admission.check(self.package, [self.raw, other], self.review,
+                            reported_source_ids=[self.raw['source']['id']])
+        self.record['sources'].append(dict(source_id=other['source']['id'], name='虚构用户输入',
+                                            locator='用户提供的 normalized NI', quote=record['value']['raw']))
+        self.refresh()
         admission.check(self.package, [self.raw, other], self.review,
                         reported_source_ids=[self.raw['source']['id']])
         self.record['target_record_id'] = record['id']
@@ -199,6 +211,30 @@ class NormalizeAdmissionTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, '实际期间'):
                         self.check()
                 self.assertEqual(before, self.raw)
+
+    def test_preserve_earlier_timestamp_decision_in_another_review_zone(self):
+        self.review['timezone'] = 'America/New_York'
+        for i, day in enumerate(('2025-01-01', '2024-12-31')):
+            judgment = self.package['records'][i]
+            target = self.raw['records'][i]
+            entry = self.review['records'][i]
+            target['context']['period'] = dict(label='虚构余额', instant='2024-12-31T20:00:00Z')
+            judgment['period'] = dict(label='虚构余额', basis='instant', instant=day)
+            entry['record_sha256'] = admission.digest(judgment)
+            entry['raw_dependencies'][0]['record_sha256'] = admission.raw_digest(self.raw, target)
+        before = copy.deepcopy(self.package)
+        with self.assertRaisesRegex(ValueError, '实际期间'):
+            self.check()
+        self.entry['target_period_timezone'] = 'Asia/Shanghai'
+        self.check()
+        self.assertEqual(self.package, before)
+        self.entry['target_period_timezone'] = 'No/Such_Zone'
+        with self.assertRaisesRegex(ValueError, 'IANA'):
+            self.check()
+        self.entry['target_period_timezone'] = 'Asia/Shanghai'
+        self.review['records'][2]['target_period_timezone'] = 'Asia/Shanghai'
+        with self.assertRaisesRegex(ValueError, '带时刻'):
+            self.check()
 
     def test_missing_or_invalid_timezone_is_rejected_even_for_date_only_targets(self):
         for zone in ('No/Such_Zone', '../Asia/Shanghai', '   '):

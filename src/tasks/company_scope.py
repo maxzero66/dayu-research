@@ -79,8 +79,7 @@ def aliases(company):
                                 for part in re.split('[、；;]', line) if part.strip()}
 
 
-def match_legacy_company(row, companies):
-    """Resolve a historical stock row to one registered name, refusing conflicting identities."""
+def legacy_candidates(row, companies):
     names = {name for name, company in companies.items()
              if any(s in company['securities'] for s in row['securities'])}
     if row['display_name'] in companies:
@@ -88,6 +87,11 @@ def match_legacy_company(row, companies):
     if not names:
         names = {name for name, company in companies.items()
                  if row['display_name'].split('（')[0] in aliases(company)}
+    return names
+
+
+def match_legacy_company(row, companies):
+    names = legacy_candidates(row, companies)
     if len(names) > 1:
         raise ValueError(f"旧证券与登记主体冲突：{row['company_id']}")
     return next(iter(names), None)

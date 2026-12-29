@@ -70,6 +70,22 @@ def _published_later(reader, binding, cutoff):
     return True
 
 
+def point_binding(g, metric):
+    """Select the same original point for a new request or a full rebuild."""
+    candidates = [(shares.public_day(b['period']['instant'], g.timezone).isoformat(), bid)
+                  for bid, b in g.mapping['bindings'].items() if b['metric'] == metric
+                  and b['variant'] == 'original' and 'instant' in b['period']
+                  and shares.public_day(b['period']['instant'], g.timezone).isoformat() <= g.cutoff
+                  and not _published_later(g.reader, b, g.cutoff)]
+    if not candidates:
+        return None
+    latest = max(date for date, _ in candidates)
+    hits = [bid for date, bid in candidates if date == latest]
+    if len(hits) != 1:
+        raise ValueError('时点指标存在竞争绑定：' + metric)
+    return hits[0]
+
+
 def input_scope(g, request, calendar):
     mapping, normal = g.mapping, g.normal
     bindings = mapping['bindings']
@@ -129,20 +145,25 @@ def input_scope(g, request, calendar):
                     selected.add(bid)
                     if version == 'normalized':
                         normalized.add(bid)
+        # A later total and its independent deductions can recover an earlier
+        # missing slot. The output end is not the information cutoff.
+        from .windows import recovery_partitions
+        for mid, variant, (_, _, bids, target) in recovery_partitions(mapping, calendar):
+            whole_end = bindings[bids[0]]['period']['end']
+            if variant != 'original' or not target['end'] <= end < whole_end <= g.cutoff:
+                continue
+            for version in ('reported', 'normalized'):
+                start = bounds.get((mid, version))
+                if start and start <= target['start']:
+                    selected.update(bids)
+                    if version == 'normalized':
+                        normalized.update(bids)
     for item in request['targets']:
         if item['views'] != ['point']:
             continue
-        candidates = [(shares.public_day(b['period']['instant'], g.timezone).isoformat(), bid)
-                      for bid, b in bindings.items() if b['metric'] == item['metric']
-                      and b['variant'] == 'original' and 'instant' in b['period']
-                      and shares.public_day(b['period']['instant'], g.timezone).isoformat() <= g.cutoff
-                      and not _published_later(g.reader, b, g.cutoff)]
-        if candidates:
-            latest = max(date for date, _ in candidates)
-            hits = [bid for date, bid in candidates if date == latest]
-            if len(hits) != 1:
-                raise ValueError('时点指标存在竞争绑定：' + item['metric'])
-            selected.update(hits)
+        bid = point_binding(g, item['metric'])
+        if bid:
+            selected.add(bid)
     target_bindings = {tid: t['mapping']['binding_id'] for tid, t in normal['targets'].items()}
     by_binding = {bid: tid for tid, bid in target_bindings.items()}
     from .cash_sources import metadata

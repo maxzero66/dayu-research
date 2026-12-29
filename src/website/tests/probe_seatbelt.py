@@ -279,8 +279,15 @@ def main():
                                     if route.request.method=='POST':
                                         value=route.request.post_data_json
                                         manual_submissions.append(value)
-                                        route.fulfill(status=503 if len(manual_submissions)==1 else 200,content_type='application/json',body='{"error":"合成网络失败，重试应保留ID"}' if len(manual_submissions)==1 else '{"ok":true}')
-                                        if len(manual_submissions)>1:synthetic_jobs.append({'id':value['id'],'payload':value,'status':'applied','created':'2026-11-02T00:00:00+00:00','result':{'summary':'已登记，等待容量'}})
+                                        if len(manual_submissions)==1:
+                                            route.fulfill(status=503,json={'error':'合成网络失败，重试应保留ID'})
+                                            return
+                                        failed=len(manual_submissions)==2
+                                        job={'id':value['id'],'payload':value,'status':'failed' if failed else 'applied',
+                                             'created':'2026-11-02T00:00:00+00:00',
+                                             'result':{'error':'合成离线，尚未投递'} if failed else {'summary':'已登记，等待容量'}}
+                                        synthetic_jobs.append(job)
+                                        route.fulfill(status=200,json=job)
                                     else:route.fulfill(status=200,content_type='application/json',body=json.dumps(synthetic_jobs))
                                 page.route('**/api/jobs',intercept_manual)
                                 page.get_by_role('button',name='调度任务',exact=True).click()
@@ -309,11 +316,12 @@ def main():
                                 assert len(manual_submissions)==1
                                 mode.select_option('limited')
                                 page.get_by_role('button',name='提交手动请求',exact=True).click()
-                                page.get_by_role('cell',name='手动请求已受理',exact=True).wait_for()
+                                page.locator('#notice').filter(has_text='提交结果 · 失败').wait_for()
                                 assert len(manual_submissions)==2 and manual_submissions[0]==manual_submissions[1]
                                 assert set(manual_submissions[0])=={'id','action','operation','task','version','scope'}
                                 assert manual_submissions[0]['scope']==limited
-                                page.get_by_role('row').filter(has_text='手动请求已受理').get_by_role('button',name='查看',exact=True).click()
+                                page.get_by_role('row').filter(has_text='立即执行 ·').get_by_role('button',name='查看',exact=True).click()
+                                assert '合成离线，尚未投递' in page.locator('#job-content').inner_text()
                                 assert limited in page.locator('#job-content details').first.text_content()
                                 assert page.locator('#job-log-actions button').count()==4
                                 boxes=[button.bounding_box() for button in page.locator('#job-log-actions button').all()]
@@ -326,7 +334,8 @@ def main():
                                 assert mode.input_value()=='' and scope.input_value()==''
                                 mode.select_option('whole')
                                 submit_run.click()
-                                page.get_by_role('cell',name='手动请求已受理',exact=True).first.wait_for()
+                                page.get_by_role('cell',name='手动请求已受理',exact=True).wait_for()
+                                assert page.locator('#notice').inner_text()=='提交结果 · 手动请求已受理'
                                 assert manual_submissions[2]['scope']=='whole'
                                 assert manual_submissions[2]['id']!=manual_submissions[0]['id']
                                 records.append({'name':'manual_scope_explicit_no_default','pass':True})

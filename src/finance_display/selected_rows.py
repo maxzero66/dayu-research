@@ -1,7 +1,7 @@
 """Project explicitly requested results through the shared financial kernels."""
-from .display_rows import RATIOS, LABELS, ratio_values
+from .display_rows import PAGES, RATIOS, LABELS, ratio_values
 from .series_math import expand
-from .reader import shares
+from .selection import point_binding, validate
 
 PAGE = '指定指标'
 
@@ -32,9 +32,7 @@ def build(g, table, series, request):
         mid, version = item['metric'], item['version']
         fact = g.mapping['metrics'].get(mid, {})
         if item['views'] == ['point']:
-            candidates = [bid for bid in g.scope['bindings'] if g.mapping['bindings'][bid]['metric'] == mid
-                          and 'instant' in g.mapping['bindings'][bid]['period']]
-            bid = candidates[0] if candidates else None
+            bid = point_binding(g, mid)
             ref = g.links[bid]['reference'] if bid else None
             if not ref:
                 binding = g.mapping['bindings'].get(bid, {})
@@ -60,19 +58,48 @@ def build(g, table, series, request):
     return {PAGE: rows}, periods or point_periods, by_mode
 
 
-def slots(pages):
+def rebuild_extras(g, table, series, previous):
+    """Read only prior target identities. Compute all values on the new full worksheet."""
+    rows = previous['pages'].get(PAGE, [])
+    if not rows:
+        return {}, {}
+    targets = [dict(metric=r['metric'], version=r['version'], views=list(r['values'])) for r in rows]
+    request = validate(dict(schema_version='1.0.0', targets=targets), g.mapping)
+    pages, _, columns = build(g, table, series, request)
+    for old, new in zip(rows, pages[PAGE]):
+        for view, refs in old['values'].items():
+            if view == 'point':
+                continue
+            fresh = new['values'][view]
+            if not refs.keys() <= fresh.keys():
+                raise ValueError('完整重建的财期须覆盖已有指定指标流量日期')
+            new['values'][view] = {end: fresh[end] for end in refs}
+    return pages, {'point': columns['point']} if 'point' in columns else {}
+
+
+def slots(pages, *, statement_variants=True):
     """One stable economic output slot, regardless of how many pages reference it."""
     result = {}
-    for rows in pages.values():
+    for page, rows in pages.items():
         for row in rows:
             for view, refs in row['values'].items():
+                # Native keys already carry the variant. Only the projection
+                # of a restated statement onto a primary date loses it.
+                variant = 'original'
+                if statement_variants and page in PAGES[5:8] and view == 'period':
+                    variant = row['id'].removeprefix(row['metric'] + '|reported|')
+                    if not variant or any(token.split('|', 2)[-1] != variant for token in row['values'].get('native', {})):
+                        raise ValueError('原表行与原披露列报变体不符')
                 for end, ref in refs.items():
                     key = row['metric'], row['version'], view, end
+                    if variant != 'original':
+                        key += (variant,)
                     old = result.setdefault(key, ref)
                     if old != ref:
                         raise ValueError('同一经济输出槽存在竞争结果：' + str(key))
     return result
 
 
-def coverage(pages):
-    return [dict(metric=m, version=v, view=w, end=e) for m, v, w, e in sorted(slots(pages))]
+def coverage(pages, *, statement_variants=True):
+    return [dict(metric=m, version=v, view=w, end=e, **({'variant': variant[0]} if variant else {}))
+            for m, v, w, e, *variant in sorted(slots(pages, statement_variants=statement_variants))]

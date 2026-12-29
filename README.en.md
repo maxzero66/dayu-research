@@ -360,6 +360,7 @@ The `.venv/bin/python` path in the documentation is for macOS / Linux. On Window
 
 - **Liu Chenggang, Dayu Fund (大愚基金刘成岗)** — Principal contributor
 - **Zhang Xiaofeng, Xiaofeng Fund (小丰基金张小丰)** — Contributed methods for analyzing innovative drug developers
+- **卤鸭 (Xueqiu)** — Reproduced an MLX computation failure in the research website’s task runner and fixed it by making access to the Metal compiler service opt-in ([PR #4](https://github.com/noho/dayu-research/pull/4)).
 
 ## Licensing scope
 

@@ -49,6 +49,13 @@ def _instant_day(value, zone):
     return instant.astimezone(zone).date()
 
 
+def _review_zone(name):
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ValueError('Normalize 入库资格清单须使用有效 IANA 时区') from exc
+
+
 def check(package, raw_packets, review, *, reported_source_ids=None,
           raw_validation_session=None):
     """Return a receipt or raise; check the entire intended Normalize collection.
@@ -64,10 +71,7 @@ An optional ValidationSession reuses only same-operation Raw structure checks.
     errors = list(VALIDATOR.iter_errors(review))
     if errors:
         raise ValueError('Normalize 入库资格清单无效: ' + '; '.join(e.message for e in errors[:8]))
-    try:
-        zone = ZoneInfo(review['timezone'])
-    except (ZoneInfoNotFoundError, ValueError) as exc:
-        raise ValueError('Normalize 入库资格清单须使用有效 IANA 时区') from exc
+    zone = _review_zone(review['timezone'])
     validate_raw = (RAW.validate_bundles if raw_validation_session is None
                     else raw_validation_session.validate_bundles)
     errors = validate_raw([(str(i), packet) for i, packet in enumerate(raw_packets)])
@@ -118,12 +122,22 @@ An optional ValidationSession reuses only same-operation Raw structure checks.
         if (target['origin'] != 'source' or RAW.is_non_company_source_type(source['source_type'])
                 or (reported is not None and source['id'] not in reported)):
             raise ValueError('Normalize 目标不是已核定的公司原披露记录: ' + identity)
+        # A formal read checks the target and these references, never the audit manifest.
+        covered = {source['id']} | {ref['source_id'] for ref in record['sources']}
+        missing = {raw[rid][0]['source']['id'] for rid in dependencies} - covered
+        if missing:
+            raise ValueError('Normalize 正式来源未覆盖 Raw 依赖: ' + identity + '/' + ', '.join(sorted(missing)))
         target_period = target['context']['period']
         actual_period = record['period']
+        target_zone = zone
+        if 'target_period_timezone' in entry:
+            if actual_period['basis'] != 'instant' or len(target_period.get('instant') or '') <= 10:
+                raise ValueError('仅带时刻的 Normalize 目标可指定核定时区: ' + identity)
+            target_zone = _review_zone(entry['target_period_timezone'])
         if actual_period['basis'] == 'instant':
             matches = (bool(target_period.get('instant'))
                        and not target_period.get('start') and not target_period.get('end')
-                       and actual_period['instant'] == _instant_day(target_period['instant'], zone).isoformat())
+                       and actual_period['instant'] == _instant_day(target_period['instant'], target_zone).isoformat())
         else:
             matches = (not target_period.get('instant')
                        and all(actual_period.get(k) == target_period.get(k) for k in ('start', 'end')))

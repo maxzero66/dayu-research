@@ -35,6 +35,8 @@
 
 ### 官方入口采集
 
+同场回放按[登记与注册](../../handbook/财报下载.md#登记与注册)核准后，调用 `src.research_tools.registration.claim_registration(platform, event_id, owner)`。传入规范化的平台标识、场次 ID 和本次执行 ID，均不得含个人资料或凭据。仅新返回的 `claim` 允许本次提交，返回 `None` 时只对账。取得结果后用 `record_registration(platform, event_id, claim, status)` 记录 `submitted`、`unknown` 或已证实未提交的 `not_submitted`。同一来源的记录位于 `records/source_manifest/registrations/`，`pending` 和 `unknown` 不因超时释放。
+
 从项目根调用 `src.research_tools.capture`。目标文件为 JSON 数组，每项提供唯一 `name`、公开 HTTP(S) `url`、`method`（GET 或公开查询 POST）、`kind`（html 或 json）和适用的 POST `data`。只传当前授权范围内的目标。
 
 ```sh
@@ -44,6 +46,8 @@
 先按[SEC 配置与请求约定](#sec-配置与请求约定)检查请求身份。GET 的 HTML 请求可能自动回退到本机 Chrome，调用前须读[本机浏览器启动与恢复](BROWSER_RUNTIME.md)。HTTP 失败且未遇配置或访问策略阻断时，工具先检查启动环境。受限时保留 HTTP 结果及 `blocker`，继续后续目标。可用时依次尝试无头和有界面模式，成功或遇阻断即止。POST 与 JSON 请求不转浏览器。批量命令按模式复用浏览器，各目标独享上下文，结束时关闭。
 
 同一核查目录串行使用。目录下的 `originals/` 保存取得的响应、提取文本与链接，`access.json` 记录尝试及文件哈希。同目录接续跳过已尝试的同名同参数目标，复用前按记录重核原件和哈希。变更目标或在条件改变后重试时用新名称或新目录，保留原证据。逐项检查 `blocker`、`attempts` 和 `access_ok`，再核实来源和内容，禁止用命令退出码推定资料已披露。
+
+采集、附件暂存和分页回执中的 URL 用 `REDACTED` 隐去已知会话令牌、访问密钥和签名字段的值。普通查询参数和响应原件保持原样。采集账本对隐去参数的请求地址另存 SHA-256 供接续比对。遇平台专用鉴权字段时，按[来源清单规则](../../handbook/财报下载.md#六-来源清单的必备字段)核对后再留证。
 
 在 Python 中使用 `from src.research_tools import capture`。`capture.http_capture(target)` 每条请求链独立建会话。同一明确授权批次可用 `with capture.HTTPCaptureBatch() as batch: batch.capture(target)` 顺序复用连接，退出时关闭。禁止跨任务或账号共享会话。复用不改变并发、访问节奏或逐跳检查。
 

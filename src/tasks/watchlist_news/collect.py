@@ -157,8 +157,10 @@ def _rss(run, meta, seeds, sources, media_path, primary, recent_starts, plan, pr
         result.update(completed_at=now(), elapsed_seconds=round(time.monotonic()-tick, 6))
         return result
 
-    def fetch(jobs):
-        pending = [job for job in jobs if job not in latest or (retry_failed and not latest[job]['success'])]
+    def fetch(jobs, *, daily_query=False):
+        pending = [job for job in jobs if job not in latest or
+                   retry_failed and (not latest[job]['success'] or
+                                     daily_query and latest[job].get('possibly_truncated'))]
         reused, network = [], []
         for key in pending:
             saved = progress.reuse(historical[key], plan['settings']['index_settle_hours'], retry_failed) if key in historical else None
@@ -183,8 +185,8 @@ def _rss(run, meta, seeds, sources, media_path, primary, recent_starts, plan, pr
     # A capped query cannot establish coverage. Preserve it and supplement
     # with calendar-day queries; a still-capped day remains an explicit audit gap.
     daily = split_capped(primary, latest, recent_starts, meta, seeds, sources, media_path.exists())
-    fetch(daily)
-    fetch(list(historical))
+    fetch(daily, daily_query=True)
+    fetch(list(historical), daily_query=True)
     raw, leads = [], []
     for (cid, lang, sid, query), capture in latest.items():
         if not capture['success']:
@@ -228,7 +230,9 @@ def _rss(run, meta, seeds, sources, media_path, primary, recent_starts, plan, pr
                                             'aggregation_provider', 'publisher_raw', 'publisher_url_raw',
                                             'source_file', 'source_sha256')})
     write(run / 'workpapers/leads.json', list(merged.values()))
-    coverage = []
+    from discovery import pending_identity
+    coverage = [dict(company_id=cid, status='incomplete', reason=seed['identity_status'])
+                for cid, seed in seeds.items() if pending_identity(seed)]
     daily_keys = set(daily)
     current_keys = set(primary) | daily_keys | set(historical)
     for cid, lang, sid, query in primary:

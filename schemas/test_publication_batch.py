@@ -438,6 +438,110 @@ class RemediationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             helper.note(a, b, {two})
 
+    def test_remediation_append_only_verified_share_templates(self):
+        helper = pub.publication_batch.Remediation.__new__(pub.publication_batch.Remediation)
+        helper.detached = set()
+        a = copy.deepcopy(self.note['notes'][0])
+        one, two = a['record_ids'][0], self.packet['records'][1]['id']
+        helper.case_ids = {two}
+        template = dict(record_id=one, measure='per_share', reflected_event_ids=['E1'])
+        a.update(record_ids=[one], share_basis=dict(bindings=[template], events=[dict(id='E1')]))
+        b = copy.deepcopy(a)
+        b['record_ids'].append(two)
+        b['share_basis']['bindings'].append(dict(template, record_id=two))
+        self.assertEqual(helper.note(a, b, set()), {two})
+        self.assertEqual(helper.detached, set())
+        for removed in ({one}, {two}):
+            with self.assertRaises(ValueError):
+                helper.note(a, b, removed)
+        for edit in (
+            lambda n: n['record_ids'].reverse(),
+            lambda n: n['record_ids'].pop(0),
+            lambda n: n['record_ids'].append(two),
+            lambda n: n.update(summary='改写限制'),
+            lambda n: n['share_basis']['events'].clear(),
+            lambda n: n['share_basis']['bindings'][0].update(measure='shares'),
+            lambda n: n['share_basis']['bindings'][-1].update(measure='shares'),
+            lambda n: n['share_basis']['bindings'][-1].update(reflected_event_ids=None),
+            lambda n: n['share_basis']['bindings'][-1].update(reflected_event_ids=[]),
+            lambda n: n['share_basis']['bindings'].reverse(),
+        ):
+            bad = copy.deepcopy(b)
+            edit(bad)
+            with self.assertRaises(ValueError):
+                helper.note(a, bad, set())
+        helper.case_ids.clear()
+        with self.assertRaises(ValueError):
+            helper.note(a, b, set())
+
+    def mixed_share_case(self, start, *, omit_evidence=False):
+        build_notes = context.notes_for
+
+        def with_shares(packet):
+            notes = build_notes(packet)
+            rid = packet['records'][2]['id']
+            basis = dict(security_id='ordinary', coverage_start=start, coverage_end='2026-06-30',
+                         known_by='2026-08-01', events=[],
+                         bindings=[dict(record_id=rid, measure='shares', reflected_event_ids=[])])
+            notes['notes'].append(dict(notes['notes'][0], id='N2', record_ids=[rid],
+                                       category='其他使用限制', share_basis=basis))
+            return notes
+
+        with patch.object(context, 'notes_for', with_shares):
+            self.setUp()
+        folder = self.base / '交审包' / self.company
+        self.approval = str(self.base / '批准与范围.json')
+        packet = self.packet
+        previous, extra = packet['records'][0], packet['records'][-2]
+        i = extra['id']
+        notes = copy.deepcopy(self.note)
+        first, second = notes['notes']
+        first.update(record_ids=[i], summary='核实后修正原错误关联')
+        second['record_ids'].append(i)
+        second['share_basis']['bindings'].append(dict(record_id=i, measure='shares', reflected_event_ids=[]))
+        pairs = {r['id']: dict(file=self.raw, before=r, after_sha256=raw_digest(packet, r))
+                 for r in (previous, extra)}
+        ledger = dict(cases={'1': dict(ids=list(pairs), why='虚构更正', basis='虚构年报')},
+                      affected={}, unchanged_limitations=pairs, normalize={},
+                      notes={a['id']: dict(before=a, after=b)
+                             for a, b in zip(self.note['notes'], notes['notes'], strict=True)})
+        if omit_evidence:
+            pairs.pop(i)
+        work = self.write(folder / '逐项依据.json', ledger)
+        judgments = self.write(folder / '判断核对.json', dict(review={}, synchronized=[], changed_periods=[]))
+        rr = review_for([dict(packet, records=[previous, extra])], notes)
+        rr['review_ref'] = work['path']
+        for entry in rr['records']:
+            entry['approval_ref'] = self.approval
+        br = dict(fields={}, additions={}, withdrawals={}, notes={n['id']: digest(n) for n in notes['notes']})
+        proof = dict(status='batch_remediation', basis='虚构核对', base_transaction_id=self.old['transaction_id'],
+                     ledger=work, judgments=judgments, raw_review_sha256=digest(rr), batch_review_sha256=digest(br))
+        return dict(base_transaction_id=self.old['transaction_id'], raw_review=rr, batch_review=br,
+                    replacements={self.notes: self.write(self.base / 'notes', notes)},
+                    dependency_review=self.write(self.base / 'proof', proof))
+
+    def test_mixed_rebind_and_share_append_publication(self):
+        result = self.publish(self.mixed_share_case('2024-01-01'))
+        plan = result['context_update']
+        self.assertEqual((plan['count'], plan['scoped_count']), (0, 2))
+        for name in (self.raw, self.norm):
+            self.assertEqual(result['files'][name], self.files[name])
+        notes = pub.raw_admission.load_json(self.root / self.notes)['notes']
+        self.assertEqual(notes[0]['record_ids'], [self.packet['records'][-2]['id']])
+        self.assertEqual(notes[1]['record_ids'], [self.packet['records'][i]['id'] for i in (2, -2)])
+        self.assertEqual(notes[1]['share_basis']['bindings'][:-1],
+                         self.note['notes'][1]['share_basis']['bindings'])
+
+    def test_mixed_rebind_requires_evidence_even_for_unchanged_raw(self):
+        self.reject(self.mixed_share_case('2024-01-01', omit_evidence=True))
+
+    def test_mixed_rebind_rejects_out_of_coverage_before_begin(self):
+        plan = self.mixed_share_case('2024-01-02')
+        with self.assertRaisesRegex(ValueError, '实际期间超出'):
+            self.begin(plan)
+        self.assertEqual(self.before, self.control.read_bytes())
+        self.assertEqual(self.old, pub.verify(self.root, self.company))
+
     def test_only_sources_detached_from_note_may_be_pruned(self):
         helper = pub.publication_batch.Remediation.__new__(pub.publication_batch.Remediation)
         package, _, _ = context.fictional_inputs()

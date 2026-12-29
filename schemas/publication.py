@@ -454,7 +454,7 @@ def _check_context(company, documents, hashes, review, normalize_review, plan, *
             records = [r for r in package['records'] if r['target_record_id'] in ids]
             if len(records) != plan['synchronized_count']:
                 raise ValueError('同步改期数量不符')
-            normalize_admission.check({**package, 'records': records}, subset, normalize_review,
+            normalize_admission.check({**package, 'records': records}, packets, normalize_review,
                                       reported_source_ids=prior['reported_sources'])
             previous = dict(previous, review_sha256=digest(plan), normalize_sha256=digest(package))
         norm = normalize_admission.bind_receipt(previous, hashes)
@@ -554,8 +554,59 @@ def _save_target(root, company, name):
     return path
 
 
-def save(data_root, company, transaction_id, expected_files, replacements, raw_review,
-         normalize_review=None, removals=(), freeze_authorizations=None):
+def _restored_receipts(root, txn, documents, hashes):
+    """Reuse only the verified baseline, never the cancelled correction's approvals."""
+    plan = txn['context_update']
+    company = txn['company']
+    restore = txn['context_restore']
+    if (not isinstance(restore, dict) or not isinstance(restore.get('authorization_ref'), str)
+            or not restore['authorization_ref'].strip()
+            or restore.get('cancelled_plan_sha256') != raw_admission.digest(plan)
+            or restore.get('base_transaction_id') != plan['base_transaction_id']
+            or txn.get('from_transaction_id') != plan['base_transaction_id']
+            or hashes != txn['before_files']
+            or raw_admission.digest(hashes) != plan['base_files_sha256']):
+        raise ValueError('撤销局部更正须核定恢复授权、原发布事务和完整写前集合')
+    if txn.get('previous_change_log') is not None:
+        publication_changes.load(root, company, txn['previous_change_log'], plan['base_transaction_id'],
+                                 hashes, raw_admission.loads_json)
+    raw, norm = plan['base_raw'], plan['base_normalize']
+    packets = [p for name, p in documents.items() if name.startswith(company + '/')]
+    raw_admission.verify_receipt(raw, hashes, packets)
+    name = f'normalize/{company}.json'
+    if name in documents or norm is not None:
+        normalize_admission.verify_receipt(norm, hashes, documents.get(name))
+    return raw, norm
+
+
+def _restore_context(txn, request, current, replacements):
+    plan = txn.get('context_update')
+    if (not plan or not isinstance(request, dict) or set(request) - {'authorization_ref', 'planned_files'}
+            or not isinstance(request.get('authorization_ref'), str) or not request['authorization_ref'].strip()):
+        raise ValueError('撤销须指定待核查局部更正和明确恢复授权入口')
+    before = txn['before_files']
+    changed = {k for k, h in current.items() if before.get(k) != h}
+    # A partial write cannot be authenticated using just the current aggregate.
+    planned = request.get('planned_files', current)
+    if ((changed or 'planned_files' in request) and
+            (not isinstance(planned, dict) or raw_admission.digest(planned) != plan['files_sha256'])):
+        raise ValueError('撤销须核定原计划输出，禁止覆盖未知版本')
+    if (before.keys() != current.keys() or replacements.keys() != changed
+            or not changed <= set(plan['replacements']) or any(planned.get(k) != current[k] for k in changed)):
+        raise ValueError('撤销只允许还原已核计划内的差异，禁止覆盖未知版本')
+    restore = dict(authorization_ref=request['authorization_ref'], base_transaction_id=plan['base_transaction_id'],
+                   cancelled_plan_sha256=raw_admission.digest(plan))
+    if txn.get('context_restore', restore) != restore:
+        raise ValueError('撤销须沿用已核定的恢复授权和更正计划')
+    return restore
+
+
+def _review_hashes(raw, normalize):
+    return {'raw': raw['review_sha256'], 'normalize': normalize and normalize['review_sha256']}
+
+
+def save(data_root, company, transaction_id, expected_files, replacements, raw_review=None,
+         normalize_review=None, removals=(), freeze_authorizations=None, context_restore=None):
     """Validate everything first; save exact bytes; remain pending for business audit.
 
     This is not a multi-file atomic commit. An IO failure keeps pending and the
@@ -598,7 +649,13 @@ def save(data_root, company, transaction_id, expected_files, replacements, raw_r
             del content[name]
         documents = {name: raw_admission.loads_json(data) for name, data in content.items()}
         hashes = {name: hashlib.sha256(data).hexdigest() for name, data in content.items()}
-        if 'context_update' in txn:
+        if context_restore is not None or 'context_restore' in txn:
+            if removals or authorities or raw_review is not None or normalize_review is not None:
+                raise ValueError('撤销不得混用新资格清单、删除或冻结授权')
+            txn['context_restore'] = _restore_context(txn, context_restore, expected_files, replacements)
+            raw_receipt, admission = _restored_receipts(root, txn, documents, hashes)
+            txn.pop('context_saved', None)
+        elif 'context_update' in txn:
             plan = txn['context_update']
             if (removals or authorities or sorted(replacements) != plan['replacements']
                     or any(h != txn['before_files'].get(k) and h != hashes.get(k)
@@ -622,6 +679,11 @@ def save(data_root, company, transaction_id, expected_files, replacements, raw_r
                                         authority.get('authorized_ids', []), authority.get('instruction_ref'))
         if snapshot(root, company) != expected_files:
             raise ValueError('资格核验期间正式文件变化，禁止保存')
+        # Persist the approved direction and identities before any partial write.
+        if 'context_update' not in txn:
+            txn['saved_review_hashes'] = _review_hashes(raw_receipt, admission)
+        if 'saved_review_hashes' in txn or 'context_restore' in txn:
+            write_json(control, txn)
         # No business file is touched before every prospective record passes.
         for name in sorted(replacements):
             target = _save_target(root, company, name)
@@ -658,13 +720,27 @@ def publish(data_root, company, transaction_id, audited_files, checks, normalize
             raise ValueError('实际文件与核查输入不符，禁止发布')
         root = Path(data_root).resolve()
         documents = {name: _load_audited_file(root, name, sha) for name, sha in audited_files.items()}
-        if 'context_update' in record:
+        if 'context_restore' in record:
+            if raw_review is not None or normalize_review is not None:
+                raise ValueError('撤销发布只沿用写前资格凭证')
+            if record['status'] == 'published':
+                if record['checks'] != checks:
+                    raise ValueError('已发布事务禁止改写')
+                return verify(root, company)
+            if record.get('context_saved') is not True:
+                raise ValueError('撤销须先按原计划和恢复授权完成受控恢复')
+            raw_receipt, admission = _restored_receipts(root, record, documents, audited_files)
+            del record['context_update']
+        elif 'context_update' in record:
             if record['status'] == 'pending' and record.get('context_saved') is not True:
                 raise ValueError('局部更正须先完成受控保存')
             raw_receipt, admission = _check_context(
                 company, documents, audited_files, raw_review, normalize_review, record['context_update'], root=root)
         else:
             raw_receipt, admission = _check_collection(company, documents, audited_files, raw_review, normalize_review)
+            if ('saved_review_hashes' in record
+                    and record['saved_review_hashes'] != _review_hashes(raw_receipt, admission)):
+                raise ValueError('发布资格清单与受控保存版本不符，须核清后沿原事务重验')
         if snapshot(data_root, company) != audited_files:
             raise ValueError('入库资格核查期间正式文件变化，禁止发布')
         if record['status'] == 'published':
@@ -678,7 +754,8 @@ def publish(data_root, company, transaction_id, audited_files, checks, normalize
             after_index = publication_changes.index_files(root, company, audited_files, raw_admission.loads_json)
             change_log = publication_changes.persist(root, record, audited_files, after_index)
         record = {k: v for k, v in record.items() if k not in
-                  {'before_files', 'before_index', 'from_transaction_id', 'previous_change_log', 'context_saved'}}
+                  {'before_files', 'before_index', 'from_transaction_id', 'previous_change_log', 'context_saved',
+                   'saved_review_hashes'}}
         if change_log is not None:
             record['change_log'] = change_log
         record.update(status='published', files=audited_files, checks=checks, raw_admission=raw_receipt,
