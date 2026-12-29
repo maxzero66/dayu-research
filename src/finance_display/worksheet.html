@@ -17,11 +17,14 @@
 .table-wrap::-webkit-scrollbar-thumb:hover{background:#526f60}
 @supports not selector(::-webkit-scrollbar){.table-wrap{scrollbar-width:auto;scrollbar-color:#829b8e #e5ebe4}}
 .group-row th:first-child{position:sticky;top:auto;left:0;z-index:2;text-align:left;background:#f0f4ee}.group-row td{background:#f0f4ee}
+.legend .not-applicable{color:#5d6f78}.legend .missing{color:#825900}
+td.gap-na .number{background:#f1f4f2!important;box-shadow:none;color:#5d6f78;font-size:11px}
+td.gap-na .number.limited{box-shadow:none}
 </style>
 <div class="shell"><aside><div class="brand">FINANCIAL DATA</div><div class="company" id="company">正在读取…</div><nav class="nav" id="nav" aria-label="财务页面"></nav><div class="aside-bottom">原披露与研究口径分列<br>点击数值查看依据及批注</div></aside>
 <main><header class="header"><div><div class="eyebrow" id="page-number"></div><h1 id="title">财务数据</h1><p class="sub" id="subtitle"></p></div><span id="review-status"></span></header>
 <div class="toolbar"><select id="mode" aria-label="时间视图"></select><div class="modes" id="modes" aria-label="时间视图"></div><div class="filters"><label>显示 <select id="count"><option value="12">最近12期</option><option value="20">最近20期</option><option value="0">全部期间</option></select></label><input id="search" type="search" placeholder="筛选科目" aria-label="筛选科目"><label class="period-filter">期间 <select id="start" aria-label="起始期间"></select> — <select id="end" aria-label="结束期间"></select></label></div></div>
-<div class="table-wrap" id="scroll" tabindex="0" role="region" aria-label="财务数据表，可横向滚动"><table id="table"></table></div><div class="legend"><span class="zero">零值／零基数</span><span class="negative">负值／负基数</span><span>—：查看具体缺因</span></div><p class="sub">†及黄色底纹表示缺失或限制。点击数值查看公式、来源及已作处理；已核部分不代表完整值或上下界。</p><footer id="footer"></footer>
+<div class="table-wrap" id="scroll" tabindex="0" role="region" aria-label="财务数据表，可横向滚动"><table id="table"></table></div><div class="legend"><span class="zero">零值／零基数</span><span class="negative">负值／负基数</span><span class="not-applicable">不适用：结构性无期间或无对应展示位置</span><span class="missing">缺数：正式数据缺失或输入／范围／期间待核定</span></div><p class="sub">†及黄色底纹表示缺数或限制；「不适用」不是待补数据。点击任一格查看具体缺因链、公式、来源及已作处理；已核部分不代表完整值或上下界。</p><footer id="footer"></footer>
 <div class="chart-picker"><label for="trend">趋势科目</label><select id="trend"></select></div><section class="charts" id="charts" aria-label="趋势图"></section></main></div>
 <dialog id="detail"><header><h2 id="detail-title">数据依据</h2><button id="close" aria-label="关闭依据">关闭</button></header><div id="body"></div></dialog>
 <script>
@@ -71,7 +74,7 @@
  }
  function shownRows(){const mode=$('mode').value,rows=data.pages[page].filter(r=>r.label.toLowerCase().includes($('search').value.toLowerCase())&&r.values[mode]);let out=[];for(const r of rows){out.push(viewRow(r,mode));const child=mode==='period'?'yoy':mode==='ltm'?'ltm_yoy':mode==='native'?'native_yoy':null;if(child&&r.values[child])out.push({...viewRow(r,child),label:r.label+(child==='ltm_yoy'?' · LTM 同比':' · 同比'),scale:'1',unit_label:'%',values:{[mode]:r.values[child]}})}return out}
  function periods(){const ps=currentPeriods(),lo=$('start').selectedIndex,hi=$('end').selectedIndex;return ps.slice(Math.min(lo,hi),Math.max(lo,hi)+1)}
- function format(c,row){if(c.value===null){if(c.reason==='negative_base')return '负基数';if(c.reason==='zero_base')return '零基数';if(c.reason==='non_numeric')return c.detail.replace(/^保留原表达：/,'');if(c.reason==='reported_range')return c.detail;const known=c.available?.metric&&data.cells[c.available.metric];if(known?.value!=null)return format(known,row);return '—'}let n=Number(c.value);let scale=c.unit==='ratio'?0.01:Number(row.scale||1);return (n/scale).toLocaleString('zh-CN',{maximumFractionDigits:2})+(c.unit==='ratio'?'%':'')}
+ function format(c,row){if(c.value===null){if(c.reason==='negative_base')return '负基数';if(c.reason==='zero_base')return '零基数';if(c.reason==='non_numeric')return c.detail.replace(/^保留原表达：/,'');if(c.reason==='reported_range')return c.detail;const known=c.available?.metric&&data.cells[c.available.metric];if(known?.value!=null)return format(known,row);return gapClass(c)==='not_applicable'?'不适用':'缺数'}let n=Number(c.value);let scale=c.unit==='ratio'?0.01:Number(row.scale||1);return (n/scale).toLocaleString('zh-CN',{maximumFractionDigits:2})+(c.unit==='ratio'?'%':'')}
  const units={money:'百万元',ratio:'',shares:'股',days:'天',number:'',text:''};
  let detailFormat={};const prefixes={1:'',1000:'千',10000:'万',1000000:'百万',100000000:'亿',1000000000:'十亿',1000000000000:'万亿'};
  function multiplier(u,currency){if(u==='money'){const scales=detailFormat.money_scales||{};return Number(data.request.money_scale||scales[currency]||data.statement_units?.[currency]?.scale||1)}return u==='shares'?Number(detailFormat.share_scale||1):u==='number'?Number(detailFormat.number_scale||1):u==='ratio'?.01:1}
@@ -109,14 +112,28 @@
   // Per-share operands with different dimensions must retain base units.
   if(op==='per_share')expr=Number(xs[0].c.value).toLocaleString('zh-CN')+' '+(xs[0].c.currency==='CNY'?'元人民币':xs[0].c.currency)+' ÷ '+Number(xs[1].c.value).toLocaleString('zh-CN')+' 股';
   return expr+' = '+amount}
- const statusNames={negative_base:'负基数',zero_base:'零基数',scope_pending:'口径待核',incomparable:'已核实口径不可比',input_pending:'必要输入待核',formal_unmatched:'正式数据缺项',endpoint_invalid:'增长端点不满足条件',denominator_invalid:'分母不满足条件',share_basis_gap:'股份口径待核',non_numeric:'公司原文',reported_range:'公司披露范围',segment_layer_scope_pending:'分部利润层级待核'};
+ const statusNames={negative_base:'负基数',zero_base:'零基数',zero_denominator:'零分母',negative_denominator:'负分母',zero_endpoint:'零端点',negative_endpoint:'负端点',scope_pending:'口径待核',incomparable:'已核实口径不可比',input_pending:'必要输入待核',formal_unmatched:'正式数据缺项',missing:'数据缺失',not_applicable:'不适用',statement_period_pending:'报表期间待核定',endpoint_invalid:'增长端点不满足条件',denominator_invalid:'分母不满足条件',share_basis_gap:'股份口径待核',non_numeric:'公司原文',reported_range:'公司披露范围',segment_layer_scope_pending:'分部利润层级待核',reported_unavailable:'正式数据不可得'};
+ const formattedReasons=new Set(['negative_base','zero_base','non_numeric','reported_range']);
+ function shownCell(c){return c&&c.value===null?(data.cells[c.available?.metric]||c):c}
+ function gapClass(c){
+  if(!c)return 'not_applicable';
+  const shown=shownCell(c);
+  if(shown.value!==null||formattedReasons.has(shown.reason))return 'value';
+  if(shown.reason==='not_applicable')return 'not_applicable';
+  const p=shown.period||{};
+  return p.start&&p.end?'missing':'not_applicable';
+ }
+ function gapLabel(cls){return cls==='not_applicable'?'不适用':'缺数'}
+ function gapText(cls){return cls==='not_applicable'?'不适用（结构性或无期间，不是待补数据）':'缺数（正式数据缺失或输入／范围／期间待核定）'}
  function causes(c,seen=new Set()){
   if(!c||c.value!=null||seen.has(c))return [];seen.add(c);
   if(c.reason==='input_pending'&&c.blocked?.length)return c.blocked.flatMap(r=>causes(data.cells[r],seen));
   return c.detail?[human(c.detail)]:[]}
  function disclosure(node,c,ref,depth=0){
   const xs=children(c),eq=equation(c,xs),add=(tag,txt)=>node.append(el(tag,txt));
-  if(c.value==null)add('p',(statusNames[c.reason]||'当前结果待核')+' · '+human(c.detail||'请查看必要输入'));
+  if(c.value==null){const cls=gapClass(c);
+   add('p',(cls==='value'?'':gapText(cls)+' · ')+(statusNames[c.reason]||'当前结果待核')+' · '+human(c.detail||(cls==='not_applicable'?'本列无对应展示位置':'请查看必要输入')));
+  }
   if(!depth&&c.reason==='input_pending'&&c.blocked?.length)for(const why of new Set(causes(c)))add('p',why);
   if(!depth&&c.value!=null)for(const msg of salientLimits(ref))if(msg!==c.detail)add('p',human(msg));
   if(c.value!=null&&c.result_kind==='known_part')add('p','本结果按已核部分计算，所含项目及范围见直接输入。');
@@ -157,7 +174,7 @@
   if(xs.length){
    const box=el('div');box.className='calculation-inputs';node.append(box);
    for(const x of xs){
-    const item=el('details');item.append(el('summary',titleOf(x)+' · '+period(x.c.period)+' · '+(x.c.value==null?(statusNames[x.c.reason]||'待核'):num(x.c.value,x.c.unit,x.c.currency)+' '+unit(x.c))));
+    const item=el('details');item.append(el('summary',titleOf(x)+' · '+period(x.c.period)+' · '+(x.c.value==null?(gapClass(x.c)==='value'?(statusNames[x.c.reason]||'待核'):gapLabel(gapClass(x.c))+' · '+(statusNames[x.c.reason]||'待核')):num(x.c.value,x.c.unit,x.c.currency)+' '+unit(x.c))));
     item.addEventListener('toggle',()=>{if(!item.open||item.dataset.loaded)return;item.dataset.loaded='1';
       if(x.id)disclosure(item,x.c,x.id,depth+1);
       else {addInline(item,x.c)}
@@ -228,7 +245,7 @@
    if(row.group&&row.group!==group){const section=el('tr'),heading=el('th',row.group);heading.scope='row';section.className='group-row';section.append(heading);const fill=el('td');fill.colSpan=Math.max(1,ps.length);section.append(fill);$('table').append(section)}group=row.group;let tr=el('tr');const name=el('td');const label=el('span',row.label),unit=el('span',row.unit_label||'');label.className='metric';unit.className='unit';name.append(label,unit);
    if(row.disclosure)name.append(el('small',disclosureText(row)));
    if(!Object.keys(row.values[$('mode').value]).length&&row.values.native)name.append(el('small','见“原披露期间”'));
-   tr.append(name);for(let p of ps){let td=el('td'),ref=row.values[$('mode').value][p.end];if(!ref){const b=el('button','—');b.className='number';b.title='此列与本行没有对应的展示位置';b.onclick=()=>{$('detail-title').textContent=row.label;$('body').replaceChildren(el('p',p.label+' · 此列没有本行的结果引用。'));nativeDetails($('body'),row,p.end);$('detail').showModal()};td.append(b)}else{let c=data.cells[ref],b=el('button',format(c,row)+(c.has_limitations?' †':''));b.className='number';b.onclick=()=>detail(ref,row.label,row,p.end);td.append(b);td.classList.toggle('limited',!!c.has_limitations||(c.value===null&&!['negative_base','zero_base'].includes(c.reason)));const shown=c.value!==null?c:(data.cells[c.available?.metric]||c);td.classList.toggle('negative',shown.reason==='negative_base'||Number(shown.value)<0);td.classList.toggle('zero',shown.reason==='zero_base'||(shown.value!==null&&Number(shown.value)===0))}tr.append(td)}$('table').append(tr)}
+   tr.append(name);for(let p of ps){let td=el('td'),ref=row.values[$('mode').value][p.end];if(!ref){const b=el('button','不适用');b.className='number';b.title='此列与本行没有对应的展示位置（结构性不适用，不是待补数据）';b.onclick=()=>{$('detail-title').textContent=row.label;$('body').replaceChildren(el('p',p.label+' · 此列没有本行的结果引用（结构性不适用，不是待补数据）。'));nativeDetails($('body'),row,p.end);$('detail').showModal()};td.append(b);td.classList.add('gap-na')}else{let c=data.cells[ref],cls=gapClass(c),b=el('button',format(c,row)+(cls==='not_applicable'?'':(c.has_limitations||cls==='missing'?' †':'')));b.className='number';b.onclick=()=>detail(ref,row.label,row,p.end);td.append(b);td.classList.toggle('limited',cls==='not_applicable'?false:!!c.has_limitations||cls==='missing');td.classList.toggle('gap-na',cls==='not_applicable');const shown=shownCell(c);td.classList.toggle('negative',shown.reason==='negative_base'||Number(shown.value)<0);td.classList.toggle('zero',shown.reason==='zero_base'||(shown.value!==null&&Number(shown.value)===0))}tr.append(td)}$('table').append(tr)}
   const baseRows=data.pages[page].filter(r=>r.label.toLowerCase().includes($('search').value.toLowerCase())&&r.values[$('mode').value]);options($('trend'),baseRows.map((r,i)=>[String(i),r.label]));chartRow=baseRows[0];charts();if(reset)$('scroll').scrollLeft=$('scroll').scrollWidth;
  }
  function charts(){$('charts').replaceChildren();if(!chartRow)return;const labels={period:data.request.frequency===2?'半年':'单季',ltm:'LTM / 长期',yoy:'同比',ltm_yoy:'LTM同比',native:'实际期间',native_yoy:'实际期间同比'};for(const view of ($('mode').value==='native'?['native','native_yoy']:['period','ltm','yoy','ltm_yoy'])){if(!chartRow.values[view])continue;const panel=el('div');panel.className='chart';const save=el('button','保存图片');save.className='chart-export';const title=el('h2');title.className='chart-title';const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 1000 300');svg.setAttribute('role','img');svg.setAttribute('aria-label',chartRow.label+' · '+labels[view]);const note=el('small');note.className='chart-notes';panel.append(save,title,svg,note);$('charts').append(panel);const row=viewRow(chartRow,view);chart(panel,row,view,labels[view]);save.onclick=()=>exportChart(panel)}}
