@@ -117,7 +117,8 @@ class OfficialTests(unittest.TestCase):
         self.runs = getattr(self, 'runs', 0) + 1
         base = self.root / f'news-{self.runs}'
         return fixture_init(base, self.watchlist, self.sources, cutoff, [cutoff],
-                            'Asia/Shanghai', media_sources=self.media)
+                            'Asia/Shanghai', media_sources=self.media,
+                            official_source='structured')
 
     def one_company(self, cid='co', market='HK', ticker='00700', override=None, name='测试公司'):
         company = dict(company_id=cid, display_name=name, enabled=True,

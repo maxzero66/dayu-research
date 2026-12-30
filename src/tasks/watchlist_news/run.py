@@ -24,11 +24,12 @@ NOTIFICATION_SAMPLE = NOTIFICATION_CONFIG.with_suffix(".sample.json")
 
 
 def initialize(base, watchlist, sources, cutoff, triggers, timezone, output_base=None, media_sources=None,
-               manual_request_ids=None, discovery_policy=None, *, company_dir=None):
+               manual_request_ids=None, discovery_policy=None, *, company_dir=None,
+               official_source='announcement_tracking'):
     directory = ROOT / 'records/companies' if company_dir is None else company_dir
     return _initialize(base, lambda history, registry: news_input(directory, watchlist, history, registry, base),
                        sources, cutoff, triggers, timezone, output_base, media_sources,
-                       manual_request_ids, discovery_policy)
+                       manual_request_ids, discovery_policy, official_source=official_source)
 
 
 def _check_coverage_cutoff(old, cutoff):
@@ -39,8 +40,10 @@ def _check_coverage_cutoff(old, cutoff):
 
 
 def _initialize(base, snapshot, sources, cutoff, triggers, timezone, output_base=None, media_sources=None,
-               manual_request_ids=None, discovery_policy=None):
+               manual_request_ids=None, discovery_policy=None, *, official_source='announcement_tracking'):
     base = record_path(base)
+    if official_source not in ('announcement_tracking', 'structured'):
+        raise ValueError('官方公告来源只支持 announcement_tracking 或 structured')
     manual_request_ids = [] if manual_request_ids is None else manual_request_ids
     if (not isinstance(manual_request_ids, list)
             or any(not isinstance(value, str) or not value.strip() or value != value.strip()
@@ -159,6 +162,7 @@ def _initialize(base, snapshot, sources, cutoff, triggers, timezone, output_base
                     media_sources_sha256=sha(staged / 'workpapers/media_sources.json'),
                     discovery_policy_sha256=sha(staged / 'workpapers/discovery_policy.json'),
                     official_sources_sha256=sha(staged / 'workpapers/official_sources.json'),
+                    official_source=official_source,
                     company_scope_version=1, coverage_version=2,
                     output_dir=str((output_base or base.parent / 'output/news').resolve() / run_id))
         if manual_request_ids:
