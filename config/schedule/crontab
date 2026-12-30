@@ -9,3 +9,6 @@ CRON_TZ=Asia/Shanghai
 # 每天12:00收集登记公司公开活动资料，并检索自选公司新闻。
 0 12 * * * config/schedule/tasks/公司公开活动资料收集.md
 0 12 * * * config/schedule/tasks/自选股票新闻.md
+
+# 每天20:30跟踪登记公司新增官方公告及两只ETF基金季报。
+30 20 * * * config/schedule/tasks/持仓公告与ETF季报跟踪.md
