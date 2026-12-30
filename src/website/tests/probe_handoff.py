@@ -74,7 +74,7 @@ def run(page, broker, plan_path, seed, output, check):
     page.locator('#content tbody tr').wait_for()
     dialog = page.locator('#run-dialog')
     prompt = dialog.locator('textarea')
-    for label, key in (('下载财报', 'download'), ('译稿与季度总结', 'transcript'), ('梳理跨季度脉络', 'transcript_timeline')):
+    for label, key in (('下载财报', 'download'), ('译稿与季度总结', 'transcript'), ('发起梳理', 'transcript_timeline')):
         page.locator('[data-page=stocks]').click()
         page.get_by_role('button', name=label, exact=True).click()
         identity = '公司：示例公司（US:EXAMPLE、HK:00700）'
