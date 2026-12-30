@@ -186,6 +186,42 @@ class JobTests(unittest.TestCase):
         self.assertEqual((self.jobs.state/original['id']/'protocol.md').read_bytes(),prior)
         self.assertEqual(self.jobs.get(followup['id'])['payload']['prompt'],followup['prompt'])
 
+    def test_task_snapshot_reads_scheduler_runner_state(self):
+        root = self.settings.root
+        runner_dir = root / 'records/scheduler/runner'
+        runner_dir.mkdir()
+        state_path = runner_dir / '0123456789abcdef.json'
+        state = {
+            'schema': 'scheduler-runner-state.v1',
+            'task': 'config/schedule/tasks/示例.md',
+            'updated_at': '2026-12-30T14:46:29+00:00',
+            'rules': {'k': {'expression': '0 * * * *', 'timezone': 'Asia/Shanghai',
+                             'last_processed_trigger': '2026-12-30T12:00:00+08:00'}},
+            'last_run': {'run_id': 'run-1', 'status': 'completed', 'exit_code': 0,
+                         'started_at': '2026-12-30T14:45:05+00:00', 'finished_at': '2026-12-30T14:46:29+00:00',
+                         'receipt': 'records/scheduler/runner/runs/run-1/run.json'},
+            'last_success_at': '2026-12-30T14:46:29+00:00', 'consecutive_failures': 0,
+        }
+        state_path.write_text(json.dumps(state))
+        snapshot = self.jobs.task_snapshot()
+        self.assertEqual(snapshot['recorded']['mode'], 'runner')
+        self.assertEqual(snapshot['recorded']['completed'], 1)
+        self.assertEqual(snapshot['recorded']['failed'], 0)
+        self.assertEqual(snapshot['items'][0]['runner']['status'], 'completed')
+        self.assertEqual(snapshot['items'][0]['runner']['last_processed_trigger'], '2026-12-30T12:00:00+08:00')
+        state['last_run']['status'] = 'failed'
+        state['consecutive_failures'] = 2
+        state_path.write_text(json.dumps(state))
+        failed = self.jobs.task_snapshot()
+        self.assertEqual(failed['recorded']['mode'], 'runner')
+        self.assertEqual(failed['recorded']['failed'], 1)
+        self.assertEqual(failed['recorded']['status'], '有 1 个任务失败')
+        self.assertEqual(failed['items'][0]['runner']['status'], 'failed')
+        self.assertEqual(failed['items'][0]['runner']['consecutive_failures'], 2)
+        state_path.write_text('{"bad":')
+        broken = self.jobs.task_snapshot()
+        self.assertEqual(broken['recorded']['mode'], 'legacy')
+
     def test_task_snapshot_custom_paths_and_byte_hashes_preserve_versions(self):
         import hashlib
         info=self.jobs.scheduler()

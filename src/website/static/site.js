@@ -38,18 +38,18 @@ if ($('#login-form')) {
   $('#login-form').addEventListener('submit',guard(async e => {e.preventDefault();const f=e.target.elements,submit=e.target.querySelector('[type="submit"]');submit.disabled=true;try{await api(u('/login'),{username:f.username.value,password:f.password.value});f.password.value='';location.href=safeNext(new URLSearchParams(location.search).get('next')) || u('/');}finally{submit.disabled=false;}}));
 }
 if ($('#content')) {
-  let page='stocks', data=[], watchVersion='', taskData, stocksEnabled=true, editingTask=null, currentJob=null, activeCompany=null, parentId=null;
+  let page='stocks', data=[], watchVersion='', taskData, announcementMeta=null, stocksEnabled=true, editingTask=null, currentJob=null, activeCompany=null, parentId=null;
   let requestId=null, submittedPayload=null, loadGeneration=0, viewState='loading';
   let runDrafts={}, runProtocol=null, runCompany=null;
   let runningTask=null;
-  const names={activities:'公司活动',stocks:'股票列表',news:'自选股新闻',reports:'研究报告',plan:'财报日历',jobs:'执行记录',tasks:'调度任务',transcript:'电话会跨季度脉络'};
+  const names={activities:'公司活动',stocks:'股票列表',news:'自选股新闻',reports:'研究报告',plan:'财报日历',announcements:'公告跟踪',jobs:'执行记录',tasks:'调度任务',transcript:'电话会跨季度脉络'};
   const initialParams=new URLSearchParams(location.search);
   const requestedView=initialParams.get('view');
   const initialView=requestedView && Object.prototype.hasOwnProperty.call(names,requestedView) ? requestedView : 'stocks';
   const requestedCompany=initialParams.get('company');
   const initialCompany=(initialView==='reports'||initialView==='transcript') && requestedCompany ? requestedCompany : null;
   let pendingOpen=initialParams.get('open') || null;
-  const notes={activities:'活动日期按举办地，资料新增日按北京时间。选择缺篇或旧版制作本地网页。',stocks:'新登记公司自动纳入自选股新闻和公开活动资料收集。启停不影响财报下载。',news:'按信息截止日期分组，无法识别时按批次日期归档。列表时间为北京时间。',reports:'阅读业绩摘要、公司定性分析和估值报告。',plan:'按公司和实际财务期间汇总，日期采用官方公布的当地日期。可展开查看业绩公告或发布活动的依据。',jobs:'关闭网页不会取消任务。“运行结束”只表示执行进程已结束，交付结果和缺口请查看详情。',tasks:'由原调度 Agent 处理请求。维护是否生效、手动请求是否受理，请查看“执行记录”。',transcript:'按观察区间查看管理层的说法、行动与结果。如有季度总结，可从报告正文链接打开。'};
+  const notes={activities:'活动日期按举办地，资料新增日按北京时间。选择缺篇或旧版制作本地网页。',stocks:'新登记公司自动纳入自选股新闻和公开活动资料收集。启停不影响财报下载。',news:'按信息截止日期分组，无法识别时按批次日期归档。列表时间为北京时间。',reports:'阅读业绩摘要、公司定性分析和估值报告。',plan:'按公司和实际财务期间汇总，日期采用官方公布的当地日期。可展开查看业绩公告或发布活动的依据。',announcements:'汇总持仓公告与 ETF 季报跟踪轮次；本地归档可打开已保存原件，官方链接指向披露来源。',jobs:'关闭网页不会取消任务。“运行结束”只表示执行进程已结束，交付结果和缺口请查看详情。',tasks:'由原调度 Agent 处理请求。维护是否生效、手动请求是否受理，请查看“执行记录”。',transcript:'按观察区间查看管理层的说法、行动与结果。如有季度总结，可从报告正文链接打开。'};
   const states={queued:'等待执行',running:'执行中',finished:'运行结束',failed:'失败',interrupted:'已中断，需核对',interrupted_checked:'中断已核对',dispatching:'正在投递',submitted:'已投递，待回执',unknown:'结果未核清',applied:'已生效',needs_input:'待补充'};
   function jobState(job) {
     if(job.payload.action==='schedule'){
@@ -68,6 +68,8 @@ if ($('#content')) {
     return 'neutral';
   }
   function activityTone(status) { return ({同版:'success',旧版:'warning',缺篇:'danger',待核:'warning'})[status] ?? 'neutral'; }
+  function runnerStatus(status) { return ({completed:'已完成',failed:'失败',timeout:'超时',running:'执行中'})[status] ?? (status||'未知'); }
+  function runnerTone(status) { return ({completed:'success',failed:'danger',timeout:'danger',running:'info'})[status] ?? 'neutral'; }
   function button(text, fn, cls='link-button') {const b=el('button',text,cls); b.type='button';b.addEventListener('click',guard(fn));return b;}
   function link(text,url) {const a=el('a',text);a.href=url;return a;}
   function icon(name, cls='icon') {
@@ -165,6 +167,7 @@ if ($('#content')) {
   const emptyMessages = {
     stocks:'暂无启用的公司。',
     plan:'暂无待跟进的财报发布日期。',
+    announcements:'暂无公告跟踪记录。',
     news:'暂无自选股新闻。',
     reports:'暂无研究报告。',
     transcript:'暂无电话会跨季度脉络。'
@@ -242,11 +245,49 @@ if ($('#content')) {
     })));
   }
   for(const id of ['#activity-kind','#activity-date'])$(id).addEventListener('change',show);
+  function showAnnouncements(content, category) {
+    const meta=announcementMeta||{}, rows=data.filter(r=>(!category||r.category===category)&&searchMatch(r));
+    for(const warning of (meta.warnings||[]))content.append(el('p',warning,'error'));
+    const bar=el('div',undefined,'summary-bar');
+    const windowText=meta.window_start||meta.window_end?[formatDateTime(meta.window_start),formatDateTime(meta.window_end)].filter(Boolean).join(' 至 '):'暂无';
+    bar.append(summaryItem('最近核查',formatDateTime(meta.updated_at)||'暂无'),summaryItem('覆盖窗口',windowText),summaryItem('累计公告',(meta.items?.length||0)+' 条'),summaryItem('覆盖对象',(meta.coverage?.length||0)+' 个'));
+    content.append(bar);
+    if(!data.length)content.append(el('p','暂无公告跟踪记录。','empty'));
+    else if(!rows.length)content.append(el('p','没有符合筛选条件的公告。','empty'));
+    else content.append(table(['公司 / 日期','公告','来源 / 归档'],rows.map(r=>{
+      const company=el('div',r.company||'未标注');
+      company.append(el('span',[r.market,r.official_date].filter(Boolean).join(' · '),'muted'));
+      const doc=el('div');
+      doc.append(el('span',r.category,'activity-tag'),el('span',r.title));
+      if(r.document_id)doc.append(el('span',r.document_id,'muted'));
+      const actions=el('div',undefined,'activity-actions');
+      if(r.local_url)actions.append(activityLink('本地归档',r.local_url));
+      if(r.official_url)actions.append(activityLink('官方原文',r.official_url));
+      if(!actions.childNodes.length)actions.append(el('span','无链接','muted'));
+      return [company,doc,actions];
+    })));
+    if(meta.coverage?.length){
+      const coverage=el('details',undefined,'announcement-coverage');
+      coverage.append(summaryToggle('核查覆盖（'+meta.coverage.length+' 个对象）'));
+      coverage.append(table(['对象','最近核查','最新公告'],meta.coverage.map(row=>{
+        const latest=row.latest_seen||{};
+        return [row.name,formatDateTime(row.checked_until)||'未知',[latest.date,latest.title].filter(Boolean).join(' · ')||'无记录'];
+      })));
+      content.append(coverage);
+    }
+    if(meta.gaps?.length){
+      const gaps=el('details',undefined,'announcement-gaps');
+      gaps.append(summaryToggle('缺口与阻塞（'+meta.gaps.length+' 项）'));
+      for(const gap of meta.gaps)gaps.append(el('p',String(gap)));
+      content.append(gaps);
+    }
+  }
   function show() {
     if(viewState!=='ready')return;
     const content=$('#content');content.replaceChildren();
     const filter=$('#filter').value;
     if(page==='activities')return showActivities(content, filter);
+    if(page==='announcements')return showAnnouncements(content, filter);
     let rows=data.filter(searchMatch);
     if (!data.length && emptyMessages[page]) {
       const message = page==='stocks' && !stocksEnabled ? '暂无停用的公司。' : emptyMessages[page];
@@ -287,16 +328,33 @@ if ($('#content')) {
       content.append(table(['任务','提交时间','状态','详情'],rows.map(x=>[x.payload.action==='schedule'?(x.payload.operation==='run'?'立即执行 · ':'')+x.payload.task:$('#run-form').elements.protocol.querySelector('option[value="'+x.payload.protocol+'"]')?.textContent??x.payload.protocol,formatDateTime(x.created),badge(jobState(x),jobTone(x)),button('查看',()=>showJob(x))])));
     } else if(page==='tasks') {
       const status=taskData.recorded, summaryBar=el('div',undefined,'summary-bar');
-      summaryBar.append(summaryItem('调度状态',status.status),summaryItem('下次唤醒（记录）',status.next_wake),summaryItem('调度连接',taskData.connection.message));
+      if(status.mode==='runner'){
+        const states=data.map(x=>x.runner).filter(Boolean);
+        const failed=states.filter(x=>['failed','timeout'].includes(x.status)).length;
+        const latest=states.map(x=>x.finished_at||x.last_success_at).filter(Boolean).sort().pop();
+        summaryBar.append(summaryItem('调度方式','scheduler_runner'),summaryItem('最近执行',states.length+'/'+data.length+' 个任务 · 失败 '+failed),summaryItem('最近完成',formatDateTime(latest)||'暂无'),summaryItem('调度连接',taskData.connection.message));
+      } else {
+        summaryBar.append(summaryItem('调度状态',status.status),summaryItem('下次唤醒（记录）',status.next_wake),summaryItem('调度连接',taskData.connection.message));
+      }
       content.append(summaryBar);
       const cron=el('details'), summary=summaryToggle('当前触发配置');cron.append(summary,el('pre',taskData.crontab));content.append(cron);
-      content.append(table(['任务','操作'],rows.map(x=>{const actions=el('div',undefined,'row-actions');const run=button('立即执行',()=>openTaskRun(x));run.disabled=!taskData.available;actions.append(button('查看 / 修改',()=>editTask(x)),run);return [x.name,actions];})));
+      content.append(table(['任务','最近运行','操作'],rows.map(x=>{
+        const run=x.runner, info=el('div',undefined,'task-run');
+        if(run){
+          info.append(badge(runnerStatus(run.status),runnerTone(run.status)));
+          if(run.finished_at)info.append(el('span',formatDateTime(run.finished_at)));
+          if(run.last_processed_trigger)info.append(el('span','触发 '+formatDateTime(run.last_processed_trigger),'muted'));
+          if(run.run_id)info.append(el('span',run.run_id,'muted'));
+          if(run.consecutive_failures)info.append(el('span','连续失败 '+run.consecutive_failures+' 次','muted'));
+        } else info.append(el('span','暂无运行记录','muted'));
+        const actions=el('div',undefined,'row-actions');const runButton=button('立即执行',()=>openTaskRun(x));runButton.disabled=!taskData.available;actions.append(button('查看 / 修改',()=>editTask(x)),runButton);return [x.name,info,actions];
+      })));
     }
     if(!rows.length)content.append(el('p',data.length?'没有符合筛选条件的记录。':'当前没有可展示的记录。','empty'));
   }
   async function load(next=page, company=next===page?activeCompany:null) {
     const generation=++loadGeneration, target=next;if(target!==page||company!==activeCompany)$('main').scrollTop=0;setViewState('loading');data=[];
-    page=target;activeCompany=company;$('#page-title').textContent=names[target];$('#page-note').textContent=notes[target];$('#run-open').hidden=target==='tasks'||target==='activities';
+    page=target;activeCompany=company;$('#page-title').textContent=names[target];$('#page-note').textContent=notes[target];$('#run-open').hidden=target==='tasks'||target==='activities'||target==='announcements';
     chosen.clear();warnings=[];
     $('#activity-kind').hidden=$('#activity-date').hidden=target!=='activities';
     if(target!=='activities')$('#activity-kind').value='';
@@ -305,7 +363,7 @@ if ($('#content')) {
     document.querySelectorAll('[data-page]').forEach(n=>n.setAttribute('aria-current',n.dataset.page===target?'page':'false'));
     $('#content').replaceChildren(el('p','正在读取…','empty'));
     try {
-      const routes={activities:u('/api/activities'),stocks:stocksEnabled?u('/api/companies'):u('/api/companies?enabled=false'),plan:u('/api/plan'),jobs:u('/api/jobs'),tasks:u('/api/tasks')};
+      const routes={activities:u('/api/activities'),stocks:stocksEnabled?u('/api/companies'):u('/api/companies?enabled=false'),plan:u('/api/plan'),announcements:u('/api/announcements'),jobs:u('/api/jobs'),tasks:u('/api/tasks')};
       const value=await api(routes[target]??u('/api/documents/'+target+(company?'?company='+encodeURIComponent(company):'')));
       if(generation!==loadGeneration)return;
       if(target==='stocks'){
@@ -322,8 +380,9 @@ if ($('#content')) {
         configureFilters(['缺篇','同版','旧版','待核']);
       }
       else if(target==='plan'){data=disclosureGroups(value.items);$('#page-note').textContent=notes[target]+(value.updated_at?' 更新于 '+formatDateTime(value.updated_at):'');configureFilters([]);}
+      else if(target==='announcements'){announcementMeta=value;data=value.items;configureFilters([...new Set(data.map(x=>x.category))]);}
       else if(target==='jobs'){data=value;configureFilters([...new Set(data.map(jobState))]);}
-      else if(target==='tasks'){taskData=value;data=value.items;configureFilters([]);}
+      else if(target==='tasks'){taskData=value;data=value.items;configureFilters([]);if(value.recorded?.mode==='runner')$('#page-note').textContent='任务定义与触发配置来自 config/schedule/crontab；最近运行状态来自 scheduler_runner 记录。';}
       else {data=value;configureFilters([]);}
       if(activeCompany)$('#page-note').textContent+=' 当前按公司筛选：'+activeCompany+'，点左侧栏目可查看全部。';
       setViewState('ready');show();
