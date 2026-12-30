@@ -342,6 +342,10 @@ def create_app(settings, auth, client, port=8765):
                 item['links'].append({'label': reference, 'url': url})
         return data
 
+    @application.get('/api/announcements')
+    def announcements():
+        return repository.announcements()
+
     @application.get('/read')
     def read(request: Request, path: str, sig: str):
         repository.files.verify(path, sig)

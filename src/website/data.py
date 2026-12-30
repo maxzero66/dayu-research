@@ -7,10 +7,22 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import sys
+from datetime import datetime
+from urllib.parse import urlsplit
 import uuid
 
+from .config import unique_json
 from .files import Files
 from .document_info import HEADER_BYTES, describe, matches_glob
+
+
+def _timestamp(value):
+    if not isinstance(value, str):
+        return 0.0
+    try:
+        return datetime.fromisoformat(value.replace('Z', '+00:00')).timestamp()
+    except ValueError:
+        return 0.0
 
 
 def transcript_revision_pattern(kind, pattern):
@@ -174,6 +186,179 @@ class Repository:
                 raise
             return {'items': [], 'updated_at': None}
         return self.plan_contract.parse_plan(content)
+
+    def _file_url(self, rel):
+        if not isinstance(rel, str):
+            return None
+        try:
+            self.files.check(rel)
+            with self.files.open(rel):
+                return self.files.url(rel)
+        except (OSError, ValueError):
+            return None
+
+    @staticmethod
+    def _external_url(value):
+        if not isinstance(value, str):
+            return None
+        try:
+            parts = urlsplit(value)
+        except ValueError:
+            return None
+        if parts.scheme not in ('http', 'https') or not parts.hostname or parts.username is not None or parts.password is not None:
+            return None
+        return value
+
+    def _announcement_item(self, item, category, run_at):
+        title = item.get('title')
+        if not isinstance(title, str) or not title.strip():
+            return None
+        local_path = item.get('local_path') if isinstance(item.get('local_path'), str) else None
+        company = item.get('company')
+        if not isinstance(company, str) or not company:
+            if local_path:
+                parts = PurePosixPath(local_path).parts
+                company = parts[1] if len(parts) > 2 and parts[0] == '1财报' else None
+        return {
+            'company': company or '未标注',
+            'title': title,
+            'category': category,
+            'market': item.get('market') if isinstance(item.get('market'), str) else None,
+            'official_date': item.get('official_date') if isinstance(item.get('official_date'), str) else None,
+            'document_id': item.get('document_id') if isinstance(item.get('document_id'), str) else None,
+            'official_url': self._external_url(item.get('official_url')),
+            'local_path': local_path,
+            'local_url': self._file_url(local_path) if local_path else None,
+            'round_at': run_at,
+        }
+
+    def announcements(self):
+        info = self.settings.announcement_tracking
+        base, prefix = info['directory'], info['prefix']
+        result = {'updated_at': None, 'window_start': None, 'window_end': None,
+                  'items': [], 'coverage': [], 'gaps': [], 'rounds': [], 'warnings': []}
+        try:
+            self.files.check_directory(base)
+        except (FileNotFoundError, OSError, ValueError):
+            return result
+        directory = self.settings.root / base
+        try:
+            entries = sorted((path for path in directory.iterdir()
+                              if path.is_dir() and not path.is_symlink()
+                              and re.fullmatch(re.escape(prefix) + r'\d{8}', path.name)),
+                             key=lambda path: path.name, reverse=True)
+        except OSError:
+            return result
+        rounds = {}
+        latest_task = None
+        latest_state = None
+        for path in entries:
+            task_rel = f'{base}/{path.name}/task.json'
+            state_rel = f'{base}/{path.name}/state.json'
+            try:
+                task = unique_json(self.files.read(task_rel))
+            except (FileNotFoundError, OSError):
+                task = None
+            except (ValueError, TypeError) as exc:
+                result['warnings'].append(f'{task_rel} 无法解析：{exc}')
+                task = None
+            if task is not None and not isinstance(task, dict):
+                result['warnings'].append(f'{task_rel} 格式无效')
+                task = None
+            try:
+                state = unique_json(self.files.read(state_rel))
+            except (FileNotFoundError, OSError):
+                state = None
+            except (ValueError, TypeError) as exc:
+                result['warnings'].append(f'{state_rel} 无法解析：{exc}')
+                state = None
+            if state is not None and not isinstance(state, dict):
+                state = None
+            if task is None and state is None:
+                continue
+            raw_rounds = [task] if task is not None else []
+            if task is not None and isinstance(task.get('prior_rounds'), list):
+                raw_rounds.extend(x for x in task['prior_rounds'] if isinstance(x, dict))
+            for raw in raw_rounds:
+                run_at = raw.get('run_at') or raw.get('checked_at') or raw.get('fixed_cutoff')
+                window_start = raw.get('lookback_start') or raw.get('window_start')
+                window_end = raw.get('lookback_end') or raw.get('window_end')
+                gap_values = raw.get('failures_and_gaps')
+                round_items = []
+                for field, category in (('new_material_announcements', '公告'),
+                                        ('new_etf_material_notices', '基金公告'),
+                                        ('new_fund_quarterly_reports', '基金季报')):
+                    values = raw.get(field)
+                    if not isinstance(values, list):
+                        continue
+                    for item in values:
+                        if isinstance(item, dict):
+                            normalized = self._announcement_item(item, category, run_at)
+                            if normalized:
+                                round_items.append(normalized)
+                round_entry = {
+                    'task_id': task.get('task_id') if task else None,
+                    'run_at': run_at,
+                    'window_start': window_start,
+                    'window_end': window_end,
+                    'scheduler_run_id': raw.get('scheduler_run_id'),
+                    'items': round_items,
+                    'failures_and_gaps': [x for x in gap_values if isinstance(x, str)] if isinstance(gap_values, list) else [],
+                }
+                key = (run_at, window_start, window_end, round_entry['task_id'])
+                previous = rounds.get(key)
+                if previous is None or len(round_items) > len(previous['items']):
+                    rounds[key] = round_entry
+            if state is not None:
+                checked = state.get('checked_at') or state.get('window_end')
+                if latest_state is None or _timestamp(checked) >= _timestamp(latest_state[0]):
+                    latest_state = (checked, state)
+            if task is not None:
+                run_at = task.get('checked_at') or task.get('run_at') or task.get('fixed_cutoff')
+                if latest_task is None or _timestamp(run_at) >= _timestamp(latest_task[0]):
+                    latest_task = (run_at, task)
+        items, seen = [], set()
+        ordered_rounds = sorted(rounds.values(), key=lambda row: (_timestamp(row['run_at']), row['task_id'] or ''), reverse=True)
+        for round_entry in ordered_rounds:
+            for item in round_entry['items']:
+                key = item.get('document_id') or '|'.join([item.get('company') or '', item.get('official_date') or '',
+                                                           item.get('title') or '', item.get('local_path') or ''])
+                if key in seen:
+                    continue
+                seen.add(key)
+                items.append(item)
+        items.sort(key=lambda item: (item.get('official_date') or '', _timestamp(item.get('round_at')), item.get('company') or '', item.get('title') or ''), reverse=True)
+        result['items'] = items
+        result['rounds'] = [{key: row[key] for key in ('task_id', 'run_at', 'window_start', 'window_end', 'scheduler_run_id')} | {'new_items': len(row['items'])} for row in ordered_rounds]
+        if latest_state is not None:
+            checked, state = latest_state
+            result['updated_at'] = checked
+            result['window_start'] = state.get('window_start')
+            result['window_end'] = state.get('window_end')
+            watermarks = state.get('watermarks')
+            if isinstance(watermarks, dict):
+                coverage = []
+                for company, mark in watermarks.items():
+                    if not isinstance(mark, dict):
+                        continue
+                    latest_seen = mark.get('latest_seen') if isinstance(mark.get('latest_seen'), dict) else {}
+                    coverage.append({
+                        'name': company,
+                        'checked_until': mark.get('checked_until'),
+                        'new_material_count': mark.get('new_material_count'),
+                        'latest_seen': {'id': latest_seen.get('id'), 'date': latest_seen.get('date'), 'title': latest_seen.get('title')},
+                    })
+                result['coverage'] = coverage
+        elif latest_task is not None:
+            checked, task = latest_task
+            result['updated_at'] = checked
+            result['window_start'] = task.get('lookback_start')
+            result['window_end'] = task.get('lookback_end')
+        if latest_task is not None:
+            gaps = latest_task[1].get('failures_and_gaps')
+            if isinstance(gaps, list):
+                result['gaps'] = [x for x in gaps if isinstance(x, str)]
+        return result
 
     def document_info(self, rel, content):
         kind = None

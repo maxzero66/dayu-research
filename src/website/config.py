@@ -103,6 +103,15 @@ class Settings:
             relative(path)
             if path.split('/')[0] not in ('1财报', 'data', 'orch', 'records', 'output'):
                 raise ValueError('来源链接目录超出展示范围')
+        tracking = data.get('announcement_tracking')
+        if tracking is not None:
+            if not isinstance(tracking, dict) or set(tracking) != {'directory', 'prefix'}:
+                raise ValueError('公告跟踪配置只支持 directory 和 prefix')
+            relative(tracking['directory'])
+            if tracking['directory'].split('/')[0] not in ('1财报', 'data', 'orch', 'records', 'output'):
+                raise ValueError('公告跟踪目录超出展示范围')
+            if not isinstance(tracking['prefix'], str) or not re.fullmatch('[A-Za-z0-9_-]+', tracking['prefix']):
+                raise ValueError('公告跟踪目录前缀无效')
         # The registry is private to A even when document link roots are customized.
         for path in self.public_roots + [data[k]['path'] for k in ('watchlist', 'disclosure_plan')]:
             parts = PurePosixPath(path.casefold()).parts
@@ -116,6 +125,8 @@ class Settings:
         scheduler = data['execution']['scheduler']
         for key in ('tasks_directory', 'crontab', 'state', 'receipts_directory'):
             relative(scheduler[key])
+        if scheduler.get('runner_state_directory') is not None:
+            relative(scheduler['runner_state_directory'])
         remote = scheduler['remote']
         if remote is not None and (not isinstance(remote, str) or not remote.startswith('unix:///') or any(ord(c) < 32 for c in remote) or any(c in remote for c in '?#') or '..' in remote.split('/')):
             raise ValueError('调度端点必须是固定本机 unix:///绝对路径')
@@ -152,6 +163,11 @@ class Settings:
         return self.data['watchlist']['path'] == 'config/watchlist.json'
 
     @property
+    def announcement_tracking(self):
+        return self.data.get('announcement_tracking') or {'directory': 'records/reviews', 'prefix': 'announcement-track-'}
+
+    @property
     def public_roots(self):
         return list(dict.fromkeys([self.data[x]['directory'] for x in ('news', 'reports', 'transcript')] +
-                                 [self.data['transcript']['linked_quarterly_directory']] + self.data['linked_roots']))
+                                 [self.data['transcript']['linked_quarterly_directory'],
+                                  self.announcement_tracking['directory']] + self.data['linked_roots']))

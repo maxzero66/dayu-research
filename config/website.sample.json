@@ -33,6 +33,10 @@
     "linked_quarterly_directory": "output/transcript/季度总结",
     "company_prefixes": {}
   },
+  "announcement_tracking": {
+    "directory": "records/reviews",
+    "prefix": "announcement-track-"
+  },
   "linked_roots": [
     "1财报",
     "records/source_manifest",
@@ -79,6 +83,7 @@
       "tasks_directory": "config/schedule/tasks",
       "crontab": "config/schedule/crontab",
       "state": "records/scheduler/state.json",
+      "runner_state_directory": "records/scheduler/runner",
       "receipts_directory": "records/website/receipts"
     }
   }

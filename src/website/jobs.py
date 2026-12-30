@@ -55,6 +55,54 @@ class Jobs:
     def scheduler(self):
         return self.settings.data['execution']['scheduler']
 
+    def runner_states(self, info=None):
+        info = info or self.scheduler()
+        rel = info.get('runner_state_directory')
+        if not rel:
+            return {}
+        root = self.settings.root
+        gate = Files(root, [rel], [])
+        try:
+            gate.check_directory(rel)
+        except (OSError, ValueError):
+            return {}
+        states = {}
+        try:
+            paths = sorted((root / rel).glob('*.json'))
+        except OSError:
+            return {}
+        for path in paths:
+            if path.is_symlink() or not path.is_file():
+                continue
+            try:
+                data = unique_json(gate.read(rel + '/' + path.name))
+            except (OSError, ValueError, TypeError):
+                continue
+            if not isinstance(data, dict) or data.get('schema') != 'scheduler-runner-state.v1' or not isinstance(data.get('task'), str):
+                continue
+            states[data['task']] = data
+        return states
+
+    @staticmethod
+    def runner_view(state):
+        if not isinstance(state, dict):
+            return None
+        rules = state.get('rules') if isinstance(state.get('rules'), dict) else {}
+        triggers = [rule.get('last_processed_trigger') for rule in rules.values()
+                    if isinstance(rule, dict) and isinstance(rule.get('last_processed_trigger'), str)]
+        last = state.get('last_run') if isinstance(state.get('last_run'), dict) else {}
+        return {
+            'status': last.get('status'),
+            'exit_code': last.get('exit_code'),
+            'run_id': last.get('run_id'),
+            'started_at': last.get('started_at'),
+            'finished_at': last.get('finished_at'),
+            'receipt': last.get('receipt'),
+            'last_success_at': state.get('last_success_at'),
+            'last_processed_trigger': max(triggers) if triggers else None,
+            'consecutive_failures': state.get('consecutive_failures', 0),
+        }
+
     def task_snapshot(self):
         info = self.scheduler()
         root = self.settings.root
@@ -64,13 +112,40 @@ class Jobs:
         for path in sorted((root / info['tasks_directory']).glob('*.md')):
             rel = path.relative_to(root).as_posix()
             content = gate.read(rel)
-            result.append({'name': path.stem, 'path': rel, 'definition': content.decode(), 'version': {'crontab_sha256': digest(crontab), 'task_sha256': digest(content)}})
-        status = {'status': '未知', 'next_wake': None}
-        try:
-            recorded = unique_json(gate.read(info['state']))
-            status = {key: recorded.get(key) for key in ('status', 'phase', 'next_wake', 'timezone')}
-        except FileNotFoundError:
-            pass
+            item = {'name': path.stem, 'path': rel, 'definition': content.decode(),
+                    'version': {'crontab_sha256': digest(crontab), 'task_sha256': digest(content)}}
+            result.append(item)
+        all_runner_states = self.runner_states(info)
+        active_states = {item['path']: all_runner_states[item['path']] for item in result if item['path'] in all_runner_states}
+        for item in result:
+            if item['path'] in active_states:
+                item['runner'] = self.runner_view(active_states[item['path']])
+        status = {'mode': 'legacy', 'status': '未知', 'phase': None, 'next_wake': None, 'timezone': None}
+        if active_states:
+            views = [self.runner_view(state) for state in active_states.values()]
+            failed = sum(1 for view in views if view['status'] in ('failed', 'timeout'))
+            completed = sum(1 for view in views if view['status'] == 'completed')
+            updated = max((state.get('updated_at') or state.get('last_success_at') or
+                           (state.get('last_run') or {}).get('finished_at') or ''
+                           for state in active_states.values()), default=None)
+            timezone = None
+            for state in active_states.values():
+                rules = state.get('rules') if isinstance(state.get('rules'), dict) else {}
+                for rule in rules.values():
+                    if isinstance(rule, dict) and isinstance(rule.get('timezone'), str):
+                        timezone = rule['timezone']
+                        break
+                if timezone:
+                    break
+            status = {'mode': 'runner', 'status': '最近执行正常' if not failed else f'有 {failed} 个任务失败',
+                      'phase': None, 'next_wake': None, 'timezone': timezone, 'updated_at': updated,
+                      'total': len(active_states), 'completed': completed, 'failed': failed}
+        else:
+            try:
+                recorded = unique_json(gate.read(info['state']))
+                status = {'mode': 'legacy', **{key: recorded.get(key) for key in ('status', 'phase', 'next_wake', 'timezone')}}
+            except FileNotFoundError:
+                pass
         return {'items': result, 'crontab': crontab.decode(), 'version': {'crontab_sha256': digest(crontab), 'task_sha256': None}, 'recorded': status}
 
     def tasks(self):
