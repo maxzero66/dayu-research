@@ -2,7 +2,9 @@
 import asyncio
 import hashlib
 import json
+import os
 import re
+import sys
 import time
 import uuid
 import xml.etree.ElementTree as ET
@@ -285,8 +287,29 @@ BAD = ('access denied', 'verify you are human', 'just a moment', '安全验证',
        'request could not be satisfied', "we've detected unusual activity", '安全策略拦截')
 
 DEFAULT_ATTEMPT_TIMEOUT_MS = 60000
+DEFAULT_NAVIGATION_TIMEOUT_MS = 45000
 CLEANUP_TIMEOUT_SECONDS = 3
 PLAYWRIGHT_START_TIMEOUT_SECONDS = 15
+DESKTOP_BROWSER_LOCALE = 'zh-CN'
+DESKTOP_BROWSER_TIMEZONE = 'Asia/Shanghai'
+DESKTOP_BROWSER_VIEWPORT = {'width': 1440, 'height': 900}
+NORMAL_UNAVAILABLE = 'no_display_or_wayland'
+
+
+def normal_browser_available(environ=None):
+    """Normal Chrome needs a display server; headless Linux hosts have none."""
+    env = os.environ if environ is None else environ
+    if sys.platform != 'linux':
+        return True
+    return bool(env.get('DISPLAY') or env.get('WAYLAND_DISPLAY'))
+
+
+def desktop_context_options(browser):
+    version = str(getattr(browser, 'version', '') or '131.0.0.0')
+    user_agent = ('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 '
+                  f'(KHTML, like Gecko) Chrome/{version} Safari/537.36')
+    return dict(user_agent=user_agent, locale=DESKTOP_BROWSER_LOCALE,
+                timezone_id=DESKTOP_BROWSER_TIMEZONE, viewport=dict(DESKTOP_BROWSER_VIEWPORT))
 
 
 async def bounded_cleanup(operation, event, record):
@@ -377,7 +400,8 @@ async def pages(run, targets, stage, retry_failed=False, normal_only=False, head
         if 'ready_selector' in target and (not isinstance(target['ready_selector'], str) or not target['ready_selector'].strip()):
             raise ValueError('ready_selector必须为非空CSS选择器')
         for field, low, high in (('ready_timeout_ms', 750, 10000), ('ready_stable_ms', 250, 1500),
-                                 ('redirect_timeout_ms', 500, 10000), ('attempt_timeout_ms', 1000, 120000)):
+                                 ('redirect_timeout_ms', 500, 10000), ('attempt_timeout_ms', 1000, 120000),
+                                 ('navigation_timeout_ms', 5000, 120000)):
             if field in target and (type(target[field]) is not int or not low <= target[field] <= high):
                 raise ValueError('非法页面就绪等待参数：' + field)
     if len({(x['company_id'], x['key'], x['url']) for x in targets}) != len(targets):
@@ -404,8 +428,10 @@ async def pages(run, targets, stage, retry_failed=False, normal_only=False, head
         raise
     async with bounded_playwright(async_playwright(), record_lifecycle) as playwright:
         browsers = {}
+        contexts = {}
         launch_errors = {}
         launch_lock = asyncio.Lock()
+        normal_available = normal_browser_available()
         slots = {'headless': asyncio.Semaphore(headless_workers), 'normal': asyncio.Semaphore(normal_workers)}
         async def capture(target, mode):
             row = dict(mode=mode, started_at=now(), retrieved_at=None, success=False, url=target['url'])
@@ -422,8 +448,18 @@ async def pages(run, targets, stage, retry_failed=False, normal_only=False, head
                         row.update(error_type=launch_errors[mode], browser_launch_reused_failure=True)
                         return
                     if mode not in browsers:
+                        if mode == 'normal' and not normal_available:
+                            row['normal_unavailable_reason'] = NORMAL_UNAVAILABLE
+                            raise RuntimeError('普通浏览器不可用：未设置 DISPLAY 或 WAYLAND_DISPLAY')
                         try:
-                            browsers[mode] = await launch_chromium(playwright, channel='chrome', headless=mode == 'headless')
+                            try:
+                                browsers[mode] = await launch_chromium(playwright, channel='chrome', headless=mode == 'headless')
+                            except Exception as exc:
+                                if 'is not found' not in str(exc):
+                                    raise
+                                browsers[mode] = await launch_chromium(playwright, headless=mode == 'headless')
+                            contexts[mode] = await browsers[mode].new_context(
+                                **desktop_context_options(browsers[mode]))
                         except Exception as exc:
                             launch_errors[mode] = type(exc).__name__
                             reason = launch_blocker(exc)
@@ -432,9 +468,10 @@ async def pages(run, targets, stage, retry_failed=False, normal_only=False, head
                                 row['blocker'] = reason
                             raise
                 row['phase'] = 'new_page'
-                page = await browsers[mode].new_page()
+                page = await contexts[mode].new_page()
                 row['phase'] = 'navigation'
-                response = await page.goto(target['url'], wait_until='domcontentloaded', timeout=25000)
+                response = await page.goto(target['url'], wait_until='domcontentloaded',
+                                           timeout=target.get('navigation_timeout_ms', DEFAULT_NAVIGATION_TIMEOUT_MS))
                 row.update(final_url=page.url, status=response.status if response else None)
                 if urlparse(page.url).hostname in ('news.google.com', 'consent.google.com'):
                     row['phase'] = 'redirect'
@@ -506,18 +543,26 @@ async def pages(run, targets, stage, retry_failed=False, normal_only=False, head
                 row.update(success=row['attempts'][-1]['success'], complete=True)
                 write(dest, output)
                 return
+            elif not normal_available and len(row['attempts']) >= 2:
+                row.update(success=row['attempts'][-1]['success'], complete=True)
+                write(dest, output)
+                return
             else:
-                mode = 'normal'
+                mode = 'normal' if normal_available else 'headless'
             while True:
                 async with slots[mode]:
                     attempt = await capture(target, mode)
+                if mode == 'headless' and not normal_available and row['attempts']:
+                    attempt['fallback_reason'] = NORMAL_UNAVAILABLE
+                    row['fallback_reason'] = NORMAL_UNAVAILABLE
                 row['attempts'].append(attempt)
+                final = mode == 'normal' or (not normal_available and len(row['attempts']) >= 2)
                 row.update(success=attempt['success'],
-                           complete=attempt['success'] or mode == 'normal' or bool(attempt.get('blocker')))
+                           complete=attempt['success'] or final or bool(attempt.get('blocker')))
                 write(dest, output)
                 if row['complete']:
                     return
-                mode = 'normal'
+                mode = 'normal' if normal_available else 'headless'
         try:
             await asyncio.gather(*(process(target) for target in targets))
         finally:

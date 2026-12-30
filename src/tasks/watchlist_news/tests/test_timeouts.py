@@ -72,6 +72,7 @@ class FaultFixture(BrowserFixture):
 class TimeoutTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch('src.research_tools.browser_runtime.restricted_browser_environment', return_value=False))
+        self.enterContext(patch.object(collect, 'normal_browser_available', return_value=True))
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.run = Path(self.tmp.name).resolve()

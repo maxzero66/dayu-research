@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import collect
+REAL_NORMAL_BROWSER_AVAILABLE = collect.normal_browser_available
 import review as review_tools
 import run as task
 from fixture_scope import fixture_init
@@ -21,6 +22,7 @@ from fake_browser import BrowserFixture, ready_fixture
 class PerformanceTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch('src.research_tools.browser_runtime.restricted_browser_environment', return_value=False))
+        self.enterContext(patch.object(collect, 'normal_browser_available', return_value=True))
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
@@ -94,6 +96,42 @@ class PerformanceTests(unittest.TestCase):
             self.assertTrue(all(row['complete'] and not row['success'] for row in rows))
             self.assertEqual({row['attempts'][0].get('blocker') for row in rows}, {blocker})
             self.assertEqual([len(r['attempts']) for r in rows], [len(attempts)] * 2)
+
+    def test_desktop_context_and_configurable_navigation_timeout(self):
+        fixture = BrowserFixture()
+        targets = [self.target('default'), self.target('configured', navigation_timeout_ms=55000)]
+        with patch('playwright.async_api.async_playwright', return_value=fixture), \
+             patch('collect.wait_ready', side_effect=ready_fixture):
+            asyncio.run(collect.pages(self.run, targets, 'context'))
+        self.assertEqual(sorted(x['timeout'] for x in fixture.goto_options), [45000, 55000])
+        context = fixture.browsers[0].contexts[0]
+        self.assertIn('Chrome/131.0.0.0', context['user_agent'])
+        self.assertNotIn('Headless', context['user_agent'])
+        self.assertEqual(context['locale'], 'zh-CN')
+        self.assertEqual(context['timezone_id'], 'Asia/Shanghai')
+        self.assertEqual(context['viewport'], {'width': 1440, 'height': 900})
+
+    def test_normal_browser_available_requires_display_on_linux(self):
+        with patch.object(collect.sys, 'platform', 'linux'):
+            self.assertFalse(REAL_NORMAL_BROWSER_AVAILABLE({}))
+            self.assertTrue(REAL_NORMAL_BROWSER_AVAILABLE({'DISPLAY': ':99'}))
+            self.assertTrue(REAL_NORMAL_BROWSER_AVAILABLE({'WAYLAND_DISPLAY': 'wayland-0'}))
+        with patch.object(collect.sys, 'platform', 'darwin'):
+            self.assertTrue(REAL_NORMAL_BROWSER_AVAILABLE({}))
+
+    def test_missing_display_retries_headless_without_launching_normal(self):
+        fixture = BrowserFixture()
+        with patch.object(collect, 'normal_browser_available', return_value=False), \
+             patch('playwright.async_api.async_playwright', return_value=fixture), \
+             patch('collect.wait_ready', side_effect=ready_fixture):
+            asyncio.run(collect.pages(self.run, [self.target('fallback')], 'no_display'))
+        row = read(self.run / 'workpapers/no_display_access.json')[0]
+        self.assertEqual([a['mode'] for a in row['attempts']], ['headless', 'headless'])
+        self.assertEqual(fixture.launches, ['headless'])
+        self.assertEqual(row['fallback_reason'], 'no_display_or_wayland')
+        self.assertEqual(row['attempts'][1]['fallback_reason'], 'no_display_or_wayland')
+        self.assertTrue(row['complete'])
+        self.assertFalse(row['success'])
 
     def test_bounded_concurrency_fallback_failures_and_attempt_timing(self):
         fixture = BrowserFixture()

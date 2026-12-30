@@ -10,6 +10,8 @@ class BrowserFixture:
         self.maximum = dict(self.active)
         self.order = []
         self.launches = []
+        self.goto_options = []
+        self.browsers = []
 
     async def __aenter__(self):
         return self
@@ -24,12 +26,32 @@ class BrowserFixture:
     async def launch(self, **kwargs):
         mode = 'headless' if kwargs['headless'] else 'normal'
         self.launches.append(mode)
-        return Browser(self, mode)
+        browser = Browser(self, mode)
+        self.browsers.append(browser)
+        return browser
+
+
+class BrowserContext:
+    def __init__(self, browser):
+        self.browser = browser
+
+    async def new_page(self):
+        return await self.browser.new_page()
+
+    async def close(self):
+        pass
 
 
 class Browser:
+    version = '131.0.0.0'
+
     def __init__(self, fixture, mode):
         self.fixture, self.mode = fixture, mode
+        self.contexts = []
+
+    async def new_context(self, **kwargs):
+        self.contexts.append(kwargs)
+        return BrowserContext(self)
 
     async def new_page(self):
         return Page(self.fixture, self.mode)
@@ -45,6 +67,7 @@ class Page:
 
     async def goto(self, url, **kwargs):
         self.url = url
+        self.fixture.goto_options.append(kwargs)
         self.fixture.order.append((url, self.mode))
         self.fixture.active[self.mode] += 1
         self.fixture.maximum[self.mode] = max(self.fixture.maximum[self.mode], self.fixture.active[self.mode])
