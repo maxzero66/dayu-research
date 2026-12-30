@@ -272,8 +272,15 @@ async def collect(run, retry_failed=False, normal_only=False, headless_workers=4
         with timed_stage(run, 'rss'):
             rss(run, retry_failed)
     async def official():
+        from official import official_announcements
         with timed_stage(run, 'official'):
-            await pages(run, targets, 'official', retry_failed, normal_only, headless_workers, normal_workers)
+            results = await asyncio.gather(
+                pages(run, targets, 'official', retry_failed, normal_only, headless_workers, normal_workers),
+                asyncio.get_running_loop().run_in_executor(None, official_announcements, run, retry_failed),
+                return_exceptions=True)
+            for result in results:
+                if isinstance(result, BaseException):
+                    raise result
     results = await asyncio.gather(asyncio.get_running_loop().run_in_executor(None, collect_rss),
                                    official(), return_exceptions=True)
     # Wait for both sides before propagating failure, keeping all writes under the task lock.

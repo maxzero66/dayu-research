@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "companies": {
+    "HK:00700": {
+      "provider": "hkex",
+      "stock_id": "7609",
+      "language": "ZH"
+    },
+    "HK:00966": {
+      "provider": "hkex",
+      "stock_id": "2282",
+      "language": "ZH"
+    },
+    "HK:02400": {
+      "provider": "hkex",
+      "stock_id": "1000016859",
+      "language": "ZH"
+    },
+    "HK:06855": {
+      "provider": "hkex",
+      "stock_id": "1000011006",
+      "language": "ZH"
+    },
+    "HK:09688": {
+      "provider": "hkex",
+      "stock_id": "1000057951",
+      "language": "ZH"
+    },
+    "HK:09988": {
+      "provider": "hkex",
+      "stock_id": "1000015694",
+      "language": "ZH"
+    },
+    "HK:09992": {
+      "provider": "hkex",
+      "stock_id": "1000068054",
+      "language": "ZH"
+    },
+    "SH:513120": {
+      "provider": "sse_fund",
+      "security_code": "513120",
+      "sql_id": "COMMON_SSE_PL_JJXX_ETFGG_L"
+    },
+    "SH:600845": {
+      "provider": "sse_stock",
+      "security_code": "600845",
+      "security_type": "0101",
+      "report_type2": "LSGG",
+      "report_type": "ALL"
+    },
+    "SZ:000408": {
+      "provider": "cninfo",
+      "stock_code": "000408",
+      "org_id": "gssz0000408",
+      "column": "szse",
+      "plate": "sz"
+    },
+    "SZ:000596": {
+      "provider": "cninfo",
+      "stock_code": "000596",
+      "org_id": "gssz0000596",
+      "column": "szse",
+      "plate": "sz"
+    },
+    "SZ:159883": {
+      "provider": "szse_fund",
+      "stock": "159883",
+      "channel_code": "fundinfoNotice_disc"
+    }
+  },
+  "gaps": {
+    "US:SY": "SEC_USER_AGENT 为空，按要求不访问 sec.gov；当前无结构化美股公告接口标识，保留缺口"
+  },
+  "notes": [
+    "A/B 股发行人共用公告主体，古井贡B(200596) 与宝信B(900926) 由对应 A 股发行人代码查询。",
+    "沪市 A 股宝信软件使用上交所 queryCompanyBulletin.do 直联；深市及未配置直联的沪深 A/B 可用 cninfo。",
+    "港股 stock_id 与巨潮 org_id 来自已核对的主任务证据；新公司须先核对主体再登记。",
+    "公司可通过本轮 sources.json 的 official_announcements 数组覆盖默认配置；未映射证券写入 gaps 记录原因。"
+  ]
+}

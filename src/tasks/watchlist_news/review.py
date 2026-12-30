@@ -32,6 +32,7 @@ def packet(run):
     leads = read(run / 'workpapers/leads.json', [])
     media = read(run / 'workpapers/media_discovery_coverage.json', {}).get('coverage', [])
     access_evidence = {cid: [] for cid in meta['windows']}
+    announcements = read(run / 'workpapers/official_announcements.json', [])
     for path in sorted((run / 'workpapers').glob('*_access.json')):
         if path.name == 'rss_access.json':
             continue
@@ -79,10 +80,28 @@ def packet(run):
                 write(path, batch)
                 paths.append(str(path.relative_to(run)))
         company_path = folder / 'index.json'
+        structured = []
+        for row in announcements:
+            if not isinstance(row, dict) or row.get('company_id') != cid:
+                continue
+            attempts = row.get('attempts') or []
+            latest = attempts[-1] if attempts and isinstance(attempts[-1], dict) else {}
+            parsed = latest.get('parsed') if isinstance(latest.get('parsed'), dict) else {}
+            raw_pages = latest.get('raw_pages') if isinstance(latest.get('raw_pages'), list) else []
+            structured.append(dict(
+                key=row.get('key'), provider=row.get('provider'), market=row.get('market'),
+                ticker=row.get('ticker'), status=latest.get('status', row.get('status')),
+                success=row.get('success'), complete=row.get('complete'),
+                record_count=latest.get('record_count', row.get('record_count')),
+                diagnostic_codes=row.get('diagnostic_codes', []), gap=row.get('gap'),
+                evidence_path='workpapers/official_announcements.json',
+                parsed_path=parsed.get('path'),
+                raw_page_paths=[page.get('path') for page in raw_pages if isinstance(page, dict)]))
         write(company_path, dict(company_id=cid, window=window, sources=sources.get(cid, {}),
                                  lead_count=len(company_leads), capture_count=len(entries),
                                  lead_pages=lead_paths, capture_pages=capture_paths,
                                  access_evidence=access_evidence[cid],
+                                 official_announcements=structured,
                                  lifecycle_evidence=[str(path.relative_to(run)) for path in
                                                      sorted((run / 'workpapers').glob('*_lifecycle.json'))],
                                  discovery_coverage=[{k: v for k, v in row.items() if k != 'queries'}
@@ -125,7 +144,94 @@ def _verified_file(run, evidence):
     return path.is_file() and path.stat().st_size > 0 and sha(path) == evidence.get('sha256')
 
 
+def _verified_structured_attempt(run, attempt):
+    if (attempt.get('success') is not True or attempt.get('complete') is not True
+            or attempt.get('status') != 'returned'
+            or not isinstance(attempt.get('records'), list) or not attempt['records']
+            or attempt.get('record_count') != len(attempt['records'])):
+        return False
+    parsed = attempt.get('parsed')
+    raw_pages = attempt.get('raw_pages')
+    if not _verified_file(run, parsed) or not isinstance(raw_pages, list) or not raw_pages:
+        return False
+    if any(not isinstance(page, dict) or not str(page.get('path', '')).startswith('originals/')
+           or not _verified_file(run, page) for page in raw_pages):
+        return False
+    try:
+        parsed_doc = read(inside(run, parsed['path']))
+    except (OSError, ValueError, json.JSONDecodeError):
+        return False
+    if not isinstance(parsed_doc, dict) or parsed_doc.get('status') != 'returned':
+        return False
+    parsed_records = parsed_doc.get('records')
+    if not isinstance(parsed_records, list) or len(parsed_records) != len(attempt['records']):
+        return False
+    required = ('company_id', 'market', 'ticker', 'title', 'official_date', 'official_url',
+                'source_interface', 'query_window', 'provider', 'announcement_id')
+    return all(isinstance(record, dict) and all(record.get(field) for field in required)
+               for record in attempt['records'])
+
+
 def _check_official(run, seeds, companies, complete):
+    from official import plan as official_plan
+    meta = read(run / 'run.json', {}) or {}
+    snapshot = run / 'workpapers/official_sources.json'
+    if 'official_sources_sha256' in meta:
+        if not snapshot.is_file() or sha(snapshot) != meta['official_sources_sha256']:
+            raise ValueError('本轮结构化公告配置快照缺失或已改变')
+    structured_plan = official_plan(run)
+    if structured_plan['registry_loaded'] and structured_plan['active']:
+        announcements = read(run / 'workpapers/official_announcements.json', [])
+        if not isinstance(announcements, list):
+            raise ValueError('本轮结构化公告查询记录格式错误')
+        by_key = {(row.get('company_id'), row.get('key')): row
+                  for row in announcements if isinstance(row, dict)}
+        official = {}
+        for cid in complete:
+            manual = companies[cid].get('official_evidence')
+            if manual is not None and not _verified_file(run, manual):
+                raise ValueError('替代官方入口依据缺失或已改变')
+            targets = structured_plan['by_company'].get(cid, [])
+            if not targets:
+                notes = structured_plan['gap_notes'].get(cid) or []
+                detail = '；'.join(notes) if notes else '未配置官方公告接口标识'
+                raise ValueError('缺少结构化官方公告标识或配置，保留公司缺口：' + detail)
+            evidence_rows = []
+            for target in targets:
+                label = f"{target['provider']} {target['key']}"
+                row = by_key.get((cid, target['key']))
+                if row is None:
+                    raise ValueError(f'缺少结构化官方公告查询结果（{label}），保留公司缺口')
+                attempts = row.get('attempts') or []
+                attempt = attempts[-1] if attempts and isinstance(attempts[-1], dict) else {}
+                if (row.get('provider') != target['provider']
+                        or row.get('identity') != target['identity']
+                        or row.get('query_window') != target['query_window']):
+                    raise ValueError(f'结构化官方公告配置、窗口与查询结果不符（{label}），保留公司缺口')
+                if row.get('complete') is not True or attempt.get('complete') is not True:
+                    raise ValueError(f'结构化官方公告查询未完成（{label}），保留公司缺口')
+                status = attempt.get('status', row.get('status'))
+                if status == 'failed' or attempt.get('success') is not True:
+                    error = attempt.get('error_type') or row.get('gap') or 'unknown'
+                    raise ValueError(f'结构化官方公告查询失败（{label}：{error}），保留公司缺口')
+                if status == 'empty':
+                    raise ValueError(f'结构化官方公告查询无窗口内公告（{label}），保留公司缺口')
+                if status == 'truncated':
+                    raise ValueError(f'结构化官方公告查询结果截断（{label}），保留公司缺口')
+                if status != 'returned' or not _verified_structured_attempt(run, attempt):
+                    raise ValueError(f'缺少结构化官方公告核查证据或依据已改变（{label}），保留公司缺口')
+                evidence_rows.append(dict(
+                    provider=target['provider'], key=target['key'],
+                    records_count=len(attempt['records']),
+                    query_window=target['query_window'], parsed=attempt['parsed'],
+                    raw_pages=[dict(path=page['path'], sha256=page['sha256'])
+                               for page in attempt['raw_pages']],
+                    evidence_file='workpapers/official_announcements.json'))
+            if manual is not None:
+                evidence_rows.append(dict(kind='manual_official_evidence',
+                                          path=manual['path'], sha256=manual['sha256']))
+            official[cid] = evidence_rows
+        return official
     access = read(run / 'workpapers/official_access.json', [])
     latest = {(row['company_id'], row['url']): row for row in access}
     official = {}

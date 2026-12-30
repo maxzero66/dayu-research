@@ -116,8 +116,10 @@ def _initialize(base, snapshot, sources, cutoff, triggers, timezone, output_base
         raise ValueError('公司来源表须为 JSON 对象')
     from collect import media_registry
     from discovery import policy
+    from official import load_registry as load_official_registry
     media = media_registry(media_sources or ASSETS / 'media_sources.json')
     discovery_settings = policy(discovery_policy)
+    official_sources = load_official_registry(ASSETS / 'official_sources.json')
     history = state.get('research', {}).get('companies', {})
     watchlist_bytes = snapshot(history, registry)
     companies = json.loads(watchlist_bytes)['companies']
@@ -148,7 +150,7 @@ def _initialize(base, snapshot, sources, cutoff, triggers, timezone, output_base
             (staged / folder).mkdir()
         (staged / 'originals/watchlist.json').write_bytes(watchlist_bytes)
         snapshots = {'sources': selected, 'media_sources': media, 'state_before': state,
-                     'discovery_policy': discovery_settings}
+                     'discovery_policy': discovery_settings, 'official_sources': official_sources}
         for name, value in snapshots.items():
             write(staged / 'workpapers' / (name + '.json'), value)
         meta = dict(asset_contract=1, run_id=run_id, started_at=now(), cutoff=cutoff_dt.isoformat(),
@@ -156,6 +158,7 @@ def _initialize(base, snapshot, sources, cutoff, triggers, timezone, output_base
                     watchlist_sha256=hashlib.sha256(watchlist_bytes).hexdigest(), status='researching', assets=fingerprint(),
                     media_sources_sha256=sha(staged / 'workpapers/media_sources.json'),
                     discovery_policy_sha256=sha(staged / 'workpapers/discovery_policy.json'),
+                    official_sources_sha256=sha(staged / 'workpapers/official_sources.json'),
                     company_scope_version=1, coverage_version=2,
                     output_dir=str((output_base or base.parent / 'output/news').resolve() / run_id))
         if manual_request_ids:
@@ -674,14 +677,28 @@ def main():
                 rss(run, args.retry_failed)
             elif args.stage in ('official', 'pages'):
                 if args.stage == 'official':
+                    from official import official_announcements
                     targets = [dict(company_id=cid, key='official-' + str(i), url=url, kind='official')
                                for cid, seed in read(run / 'workpapers/sources.json').items() for i, url in enumerate(seed['official_urls'])]
+
+                    async def official_stage():
+                        results = await asyncio.gather(
+                            pages(run, targets, 'official', args.retry_failed, args.normal_only,
+                                  args.headless_workers, args.normal_workers),
+                            asyncio.get_running_loop().run_in_executor(
+                                None, official_announcements, run, args.retry_failed),
+                            return_exceptions=True)
+                        for result in results:
+                            if isinstance(result, BaseException):
+                                raise result
+
+                    asyncio.run(official_stage())
                 else:
                     if not args.targets:
                         parser.error('pages 需要 --targets')
                     targets = read(args.targets)
-                asyncio.run(pages(run, targets, 'official' if args.stage == 'official' else args.name,
-                                  args.retry_failed, args.normal_only, args.headless_workers, args.normal_workers))
+                    asyncio.run(pages(run, targets, args.name, args.retry_failed,
+                                      args.normal_only, args.headless_workers, args.normal_workers))
             elif args.stage == 'extract':
                 extract(run)
             elif args.stage == 'packet':
