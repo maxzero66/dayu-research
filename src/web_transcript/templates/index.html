@@ -6,63 +6,65 @@
 <title>__SITE_TITLE__ · 报告索引</title>
 <style>
 __THEME__
+
 body { min-height: 100vh; display: flex; flex-direction: column }
 .wrap { max-width: 1120px }
-.masthead .wrap { padding-block: 32px 38px }
-.brand { font-size: 14px; color: #e0ebfa }
-.intro { display: flex; justify-content: space-between; align-items: end; gap: 24px; margin-top: 24px }
-.intro p { color: #d1e1f2; margin: 8px 0 0 }
-.facts { display: flex; gap: 20px; flex-wrap: wrap }
-.facts div { display: grid; padding-left: 20px; border-left: 1px solid #ffffff45; gap: 3px }
-.k { font-size: 13px; color: #d1e1f2 }
-.v { font-weight: 600; font-size: 18px; font-variant-numeric: tabular-nums }
-main.wrap { flex: 1; width: 100%; padding-block: 28px 50px }
-.categories { display: flex; flex-wrap: wrap; gap: 4px 26px; border-bottom: 1px solid var(--line); margin-bottom: 20px }
-.categories a { display: flex; align-items: center; gap: 8px; padding-block: 6px 12px; color: var(--muted); font-size: 15px; border-bottom: 3px solid transparent }
-.categories a[aria-current=true] { border-color: var(--accent); color: var(--accent); font-weight: 650 }
-.categories b { font-size: 12px; padding: 0 7px; border-radius: 10px; background: var(--soft); font-variant-numeric: tabular-nums }
-.categories a[aria-current=true] b { background: var(--accent); color: var(--onaccent) }
-.meta .category { background: var(--soft); color: var(--accent); padding: 1px 8px; border-radius: 4px }
-.toolbar { display: flex; align-items: center; gap: 10px 16px; margin-bottom: 18px; flex-wrap: wrap }
-.toolbar h2 { font-size: 17px; font-weight: 600 }
-.toolbar span { color: var(--muted); font-size: 13px }
-.search { flex: 0 1 340px; margin-left: auto }
-.item { display: grid; grid-template-columns: 92px minmax(0,1fr) 24px; gap: 24px; align-items: center; padding: 21px 24px; margin-bottom: 12px; border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); color: var(--text); background: var(--surface); transition: border-color .15s, box-shadow .15s }
-.item:hover { text-decoration: none; border-color: var(--accent); box-shadow: 0 4px 14px #102f5312 }
-.item:hover h3,.item:hover .arrow { color: var(--accent) }
-.datebox { text-align: center; padding-right: 24px; border-right: 1px solid var(--line); font-variant-numeric: tabular-nums }
-.datebox b { display: block; font-size: 25px; line-height: 1.35; color: var(--accent) }
-.datebox span,.meta { font-size: 13px; color: var(--muted) }
+.masthead .wrap { padding-block: var(--sp-8) }
+.brand { font-size: var(--fs-small); color: var(--header-muted) }
+.intro { display: flex; justify-content: space-between; align-items: end; gap: var(--sp-6); margin-top: var(--sp-6) }
+.intro p { color: var(--header-muted); margin: var(--sp-2) 0 0 }
+.facts { display: flex; gap: var(--sp-4); flex-wrap: wrap }
+.facts div { display: grid; padding-left: var(--sp-4); border-left: 1px solid rgba(255, 255, 255, .25); gap: var(--sp-1) }
+.k { font-size: var(--fs-small); color: var(--header-muted) }
+.v { font-weight: var(--fw-bold); font-size: var(--fs-heading); font-variant-numeric: tabular-nums }
+main.wrap { flex: 1; width: 100%; padding-block: var(--sp-6) var(--sp-12) }
+.categories { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-6); border-bottom: 1px solid var(--line); margin-bottom: var(--sp-6) }
+.categories a { display: flex; align-items: center; gap: var(--sp-2); padding-block: var(--sp-2) var(--sp-3); color: var(--muted); font-size: var(--fs-body); border-bottom: 2px solid transparent }
+.categories a[aria-current=true] { border-color: var(--blue); color: var(--blue-ink); font-weight: var(--fw-bold) }
+.categories b { font-size: var(--fs-caption); padding: 0 var(--sp-2); border-radius: var(--radius-pill); background: var(--soft-strong); font-variant-numeric: tabular-nums }
+.categories a[aria-current=true] b { background: var(--blue); color: var(--onaccent) }
+.meta .category { background: var(--soft-strong); color: var(--ink-2); padding: 0 var(--sp-2); border-radius: var(--radius) }
+.toolbar { display: flex; align-items: center; gap: var(--sp-2) var(--sp-4); margin-bottom: var(--sp-4); flex-wrap: wrap }
+.toolbar h2 { font-size: var(--fs-heading); font-weight: var(--fw-bold) }
+.toolbar span { color: var(--muted); font-size: var(--fs-small) }
+.search { flex: 0 1 320px; margin-left: auto }
+.item { display: grid; grid-template-columns: 88px minmax(0, 1fr) 24px; gap: var(--sp-6); align-items: center; padding: var(--sp-4) var(--sp-6); margin-bottom: var(--sp-3); border: 1px solid var(--line); border-radius: var(--radius-lg); color: var(--ink); background: var(--surface); transition: border-color .15s ease }
+.item:hover { text-decoration: none; border-color: var(--blue) }
+.item:hover h3, .item:hover .arrow { color: var(--blue-ink) }
+.datebox { text-align: center; padding-right: var(--sp-6); border-right: 1px solid var(--line); font-variant-numeric: tabular-nums }
+.datebox b { display: block; font-size: var(--fs-page); line-height: var(--lh-tight); color: var(--blue-ink) }
+.datebox span, .meta { font-size: var(--fs-small); color: var(--muted) }
 .body { overflow-wrap: anywhere }
-.item p { color: var(--ink2); font-size: 14px; margin: 5px 0 0 }
-.meta { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; margin-top: 10px }
+.item p { color: var(--ink-2); font-size: var(--fs-body); margin: var(--sp-1) 0 0 }
+.meta { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-4); align-items: center; margin-top: var(--sp-2) }
 .source { color: var(--amber) }
-.arrow { display: block; width: 10px; height: 10px; border: solid currentColor; border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); justify-self: center; color: var(--muted) }
-footer { border-top: 1px solid var(--line); padding-block: 18px 32px; font-size: 13px; color: var(--muted) }
-#empty { text-align: center; padding-block: 40px; color: var(--muted) }
+.arrow { justify-self: center; color: var(--muted) }
+footer { border-top: 1px solid var(--line); padding-block: var(--sp-4) var(--sp-8); font-size: var(--fs-small); color: var(--muted) }
+#empty { text-align: center; padding-block: var(--sp-12); color: var(--muted) }
 @media (max-width: 720px) {
-  .masthead .wrap { padding-block: 24px }
-  .intro { display: block; margin-top: 16px }
-  .facts { margin-top: 16px; gap: 8px 18px }
-  .facts div { padding: 0; border: 0; display: flex; align-items: baseline; gap: 8px }
-  .v { font-size: 14px }
-  main.wrap { padding-block: 20px }
-  .categories { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 4px 16px; margin-bottom: 16px }
-  .categories a { justify-content: space-between; font-size: 14px; padding-bottom: 6px; gap: 2px }
-  .toolbar { margin-bottom: 12px }
+  .masthead .wrap { padding-block: var(--sp-6) }
+  .intro { display: block; margin-top: var(--sp-4) }
+  .facts { margin-top: var(--sp-4); gap: var(--sp-2) var(--sp-4) }
+  .facts div { padding: 0; border: 0; display: flex; align-items: baseline; gap: var(--sp-2) }
+  .v { font-size: var(--fs-body) }
+  main.wrap { padding-block: var(--sp-4) }
+  .categories { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-1) var(--sp-4); margin-bottom: var(--sp-4) }
+  .categories a { justify-content: space-between; font-size: var(--fs-small); padding-bottom: var(--sp-2); gap: var(--sp-1) }
+  .toolbar { margin-bottom: var(--sp-3) }
   .toolbar span { margin-left: auto }
   .search { flex-basis: 100% }
-  .item { grid-template-columns: minmax(0,1fr) 20px; padding: 16px; gap: 10px }
-  .datebox { padding: 0; border: 0; display: flex; align-items: baseline; gap: 7px }
-  .datebox b { font-size: 16px }
+  .item { grid-template-columns: minmax(0, 1fr) 20px; padding: var(--sp-4); gap: var(--sp-2) }
+  .datebox { padding: 0; border: 0; display: flex; align-items: baseline; gap: var(--sp-2) }
+  .datebox b { font-size: var(--fs-title) }
   .arrow { grid-area: 1 / 2 }
   .body { grid-column: 1 / -1 }
-  .body h3 { font-size: 17px }
+  .body h3 { font-size: var(--fs-title) }
 }
-@media print { .search { display: none } .item { break-inside: avoid } .masthead :is(.brand,p,.k) { color: inherit } }
+@media print { .search { display: none } .item { break-inside: avoid } .masthead :is(.brand, p, .k) { color: inherit } }
 </style>
 </head>
 <body>
+<svg class="svg-sprite" aria-hidden="true"><symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></symbol><symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></symbol><symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol><symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol><symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5l11 7-11 7Z"/></symbol><symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></symbol></svg>
 <header class="masthead">
   <div class="wrap">
     <div class="brand">__SITE_TICKER__</div>
@@ -84,7 +86,7 @@ __FACTS__
   <div class="toolbar">
     <h2>__SECTION_LABEL__</h2>
     <span id="summary" role="status">__SORT_NOTE__</span>
-    <label class="search"><input type="search" id="search" placeholder="搜索公司、活动或日期" aria-label="搜索公司、活动或日期"></label>
+    <label class="search"><svg class="icon search-icon" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="search" placeholder="搜索公司、活动或日期" aria-label="搜索公司、活动或日期"></label>
   </div>
   <div class="list">
 __CARDS__

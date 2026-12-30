@@ -329,7 +329,7 @@ def _card_html(merged, filename, category=""):
         <p>{desc}</p>
         <div class="meta">{tags}</div>
       </div>
-      <span class="arrow" aria-hidden="true"></span>
+      <svg class="icon arrow" aria-hidden="true"><use href="#i-chevron-right"/></svg>
     </a>""".format(f=f, category=_esc(category), date=_esc(merged["date"]),
                    year=_esc(year), month=_esc(month), day=_esc(day),
                    title=_esc(merged.get("cardTitle") or _display_title(merged)),
