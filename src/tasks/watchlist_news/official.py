@@ -1339,8 +1339,15 @@ def _gap_text(attempt):
 def official_announcements(run, retry_failed=False, *, transport=None, sleep=None,
                            attempts=HTTP_ATTEMPTS, backoff_seconds=HTTP_BACKOFF_SECONDS,
                            max_pages=MAX_PAGES):
-    """Query all configured structured official announcement endpoints once."""
+    """Read official announcements for this run.
+
+    New runs consume the daily announcement tracking records; legacy runs and
+    offline query tests use the structured exchange-query path below.
+    """
     run, meta = context(run)
+    if meta.get('official_source') == 'announcement_tracking':
+        from tracking import official_announcements as consume_tracking
+        return consume_tracking(run, retry_failed=retry_failed)
     registry_plan = plan(run)
     if not registry_plan['registry_loaded']:
         return read(run / OUTPUT, [])

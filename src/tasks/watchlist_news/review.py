@@ -33,6 +33,15 @@ def packet(run):
     media = read(run / 'workpapers/media_discovery_coverage.json', {}).get('coverage', [])
     access_evidence = {cid: [] for cid in meta['windows']}
     announcements = read(run / 'workpapers/official_announcements.json', [])
+    tracking_doc = read(run / 'workpapers/announcement_tracking.json', {}) or {}
+    scope = read(run / 'originals/watchlist.json', {}) or {}
+    scope_names = {}
+    for company in scope.get('companies', []) if isinstance(scope, dict) else []:
+        if isinstance(company, dict) and isinstance(company.get('company_id'), str):
+            names = {company.get('company_id')}
+            names.update(x for x in (company.get('name'), company.get('display_name'))
+                         if isinstance(x, str) and x)
+            scope_names[company['company_id']] = names
     for path in sorted((run / 'workpapers').glob('*_access.json')):
         if path.name == 'rss_access.json':
             continue
@@ -97,11 +106,32 @@ def packet(run):
                 evidence_path='workpapers/official_announcements.json',
                 parsed_path=parsed.get('path'),
                 raw_page_paths=[page.get('path') for page in raw_pages if isinstance(page, dict)]))
+        names = scope_names.get(cid, {cid})
+        tracked_items = []
+        start_date = window.get('start', '')[:10]
+        end_date = meta.get('cutoff', window.get('end', ''))[:10]
+        for item in tracking_doc.get('items', []) if isinstance(tracking_doc, dict) else []:
+            if not isinstance(item, dict) or item.get('company') not in names:
+                continue
+            day = item.get('official_date')
+            if not (isinstance(day, str) and start_date and end_date and start_date <= day <= end_date):
+                continue
+            tracked_items.append({key: item.get(key) for key in (
+                'company', 'title', 'category', 'official_date', 'document_id',
+                'official_url', 'local_path', 'material_reason', 'round', 'round_at')})
+        tracked_coverage = None
+        for name in names:
+            row = (tracking_doc.get('coverage') or {}).get(name) if isinstance(tracking_doc, dict) else None
+            if isinstance(row, dict):
+                tracked_coverage = dict(row)
+                break
         write(company_path, dict(company_id=cid, window=window, sources=sources.get(cid, {}),
                                  lead_count=len(company_leads), capture_count=len(entries),
                                  lead_pages=lead_paths, capture_pages=capture_paths,
                                  access_evidence=access_evidence[cid],
                                  official_announcements=structured,
+                                 announcement_tracking={'coverage': tracked_coverage,
+                                                        'items': tracked_items},
                                  lifecycle_evidence=[str(path.relative_to(run)) for path in
                                                      sorted((run / 'workpapers').glob('*_lifecycle.json'))],
                                  discovery_coverage=[{k: v for k, v in row.items() if k != 'queries'}

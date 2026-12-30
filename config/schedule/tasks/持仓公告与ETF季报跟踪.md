@@ -11,6 +11,7 @@
 - 调度身份：调度 run_id 取初始指令的本轮 `run_id`；固定截止 `fixed_cutoff` 与实际核查时刻均取检查窗口结束时刻（本轮实际开始时刻）；调度时区取指令给出的时区；Cron 触发身份取合并的到期触发时刻列表。同一轮内不变。直接手动执行时读取当前时间及 `config/schedule/crontab` 时区，按用户请求固定截止。
 - 历史水位：列出 `records/reviews/announcement-track-*/state.json`，取最近一次包含完整 `watermarks` 的成功状态作为上次水位；无历史水位时本轮回看最近 3 天。逐公司/ETF 窗口取其 `checked_until`，缺失时取顶层水位；单次最大回看 7 天。
 - 本轮记录：按 `fixed_cutoff` 在调度时区的日期 `YYYYMMDD` 创建或更新 `records/reviews/announcement-track-YYYYMMDD/`，同一天重跑先用 `.task.lock` 锁串行更新自己的文件；`task.json` 记录 `scheduler_run_id`、`fixed_cutoff`、`covered_triggers`、核查接口、新发现公告、下载路径与哈希、未下载原因、失败与阻塞项；`state.json` 保存逐公司/ETF 的 `checked_until`、窗口、最新公告 ID/日期、来源入口及证据位置。证据和原始响应放 `orch/workpapers/announcement-track-YYYYMMDD/evidence/`。
+- 唯一官方采集入口：本任务是持仓官方公告与 ETF 季报的唯一采集入口；每日 11:00 完成后，`自选股票新闻`（12:00）会消费本任务 `task.json`、`state.json` 中的水位及 `new_material_announcements`、`new_etf_material_notices`、`new_fund_quarterly_reports`。每轮须保持这些字段完整并原子写入读回；不得删除或改写历史轮次；接口失败时不得推进对应主体水位。
 - 返回与边界：不读取、不伪造 manifest，不读取已停用旧账本 `records/scheduler/state.json`，不调用 `src/tasks/scheduler/ledger.py` 或 `codex queue`，不发送通知，不派生子任务。runner 的退出码与最终答复另存 `records/scheduler/runner/runs/<调度run_id>/run.json`。
 - 中途退出：按已有 `state.json` 水位、来源清单和已归档原件哈希继续，不重复下载或改动已核记录；同一版本不重复计为新增。
 
