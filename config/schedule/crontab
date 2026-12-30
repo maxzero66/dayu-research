@@ -6,9 +6,9 @@ CRON_TZ=Asia/Shanghai
 # 每天06:00检查财报披露计划及登记公司的年度股东大会、临时股东大会。
 0 6 * * * config/schedule/tasks/财报到期下载.md
 
-# 每天12:00收集登记公司公开活动资料，并检索自选公司新闻。
+# 每天11:00跟踪登记公司新增官方公告及两只ETF基金季报，供12:00自选股票新闻消费官方公告结果。
+0 11 * * * config/schedule/tasks/持仓公告与ETF季报跟踪.md
+
+# 每天12:00收集登记公司公开活动资料，并检索自选公司新闻（官方公告结果消费11:00公告跟踪记录）。
 0 12 * * * config/schedule/tasks/公司公开活动资料收集.md
 0 12 * * * config/schedule/tasks/自选股票新闻.md
-
-# 每天20:30跟踪登记公司新增官方公告及两只ETF基金季报。
-30 20 * * * config/schedule/tasks/持仓公告与ETF季报跟踪.md
