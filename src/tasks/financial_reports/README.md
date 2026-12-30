@@ -18,7 +18,7 @@
 .venv/bin/python -m src.tasks.financial_reports.meetings --at <本轮带时区时间> --timezone <调度IANA时区> --lookback-days 7 --overlap-days 2 --upcoming-days 30
 ```
 
-按[股东大会核查](../../../config/schedule/tasks/财报到期下载.md#股东大会核查)将输出固定到 `records/scheduler/runs/<调度run_id>/meetings.json`，在本轮证据中记录其 SHA-256。独立调用沿同一请求的 `records/reviews/<任务ID>/task.json`。关联原触发身份、实际采用的工程及契约版本。恢复沿原快照，复核副作用和最新同场记录后只补未完成部分，不复跑预检替换范围。
+按[股东大会核查](../../../config/schedule/tasks/财报到期下载.md#股东大会核查)将输出固定到 `records/scheduler/runs/<调度run_id>/meetings.json`，在本轮证据中记录其 SHA-256。独立运行按任务定义独立运行节取固定截止和调度时区；非调度独立调用沿同一请求的 `records/reviews/<任务ID>/task.json`。关联原触发身份、实际采用的工程及契约版本。恢复沿原快照，复核副作用和最新同场记录后只补未完成部分，不复跑预检替换范围。
 
 - `companies` 仅用登记身份。`discovery` 给出逐公司起日及旧依据，`upcoming_until` 为未来排期查找上限。均以本轮调度时区表示。按实际核查时间与用户限定截止取适用范围，不以未来排期推定资料已公开。定向手动补件只查指定主体和场次，不推进全公司发现截止。首次或 `inventory_required=true` 时核实存量和历史状态，不能仅凭文件缺失重做业务。
 - `review` 为应核场次，`waiting` 为门槛未到。发现窗口内的变更优先核定，补查不受发现窗口起日限制。人工复核公开活动的 `ir_leads`，按 ID 回查原记录；历史标题匹配仅提示查证。同场 `linked_event` 已有跟进时按 `evidence_sha256` 比较本场原记录，缺少旧摘要则回查原依据。差异仅提示核实，不能推定新增。`ir_error` 表示交接输入受阻，保留缺口，继续独立查源。没有公开活动记录也要查官方来源。
@@ -69,7 +69,9 @@ checks = transfer("records/reviews/<任务ID>/transfer.json")
 
 每次预检使用新的 `--output`。先核本次命令成功产出的 JSON、实际输入、身份、范围和状态，再解释退出码。参数错误也返回 2，但没有本轮结果，禁止沿用旧文件。按[任务定义](../../../config/schedule/tasks/财报到期下载.md#固定工程资产与每轮产物)另存已审核选择并读回。历史预检若占用正式路径，保留原件并注明最终版本。
 
-父端在 task_context 固定手动或启动轮正式路径，多个手动请求按首个 ID 命名。保留覆盖的实际身份，`covered_triggers` 只存 Cron，无触发填空数组，`manual_request_ids`、`startup_times` 仅在有对应请求时填入。触发和启动时刻须带时区且不晚于 `--at`。旧审核记录沿用原身份。
+独立运行（scheduler_runner）时，`--previous` 取最近一次已审核全量 `records/scheduler/runs/<调度run_id>/selection.json`；首次无基线时由执行者按任务规则核定并保存本轮 `selection.json`。`--at`、`--timezone` 和 `--trigger` 按任务定义独立运行节取 `fixed_cutoff`、调度时区和合并的到期触发时刻；预检输出及审核后的选择均保存在本轮调度目录。
+
+旧调度父端模式下，父端在 task_context 固定手动或启动轮正式路径，多个手动请求按首个 ID 命名。保留覆盖的实际身份，`covered_triggers` 只存 Cron，无触发填空数组，`manual_request_ids`、`startup_times` 仅在有对应请求时填入。触发和启动时刻须带时区且不晚于 `--at`。旧审核记录沿用原身份。
 
 - `skipped` / 退出码0：核对输出中的当前计划SHA、未来时间门槛和未知条目的本日核查记录；记录跳过，禁止重复查源或下载。
 - `needs_review` / 退出码 2，按原授权处理原因及所选条目，缺基线或计划变化时也不得扩大范围。只有范围内的配套资料可联查。
