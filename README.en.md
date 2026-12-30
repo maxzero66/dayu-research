@@ -133,7 +133,7 @@ Follow handbook/财报电话会议.md for company xxx. Summarize the earnings ca
 | What you want to see | Where to look |
 | --- | --- |
 | Earnings summaries, qualitative research and valuations | Open **Research reports** (研究报告) and look for the company and period. |
-| Changes in management’s comments | After the agent [compares calls across quarters](#earnings-calls-across-quarters), choose **查看电话会梳理** in **Stocks**. Follow the links to individual quarterly summaries. |
+| Changes in management’s comments | After the agent [compares calls across quarters](#earnings-calls-across-quarters), choose **查看脉络** in **Stocks**. Follow the links to individual quarterly summaries. |
 | Next earnings date | Find the company and quarter in **Earnings calendar** (财报日历). Expand **披露依据** to check the announcement and any unconfirmed dates. |
 | News and events | Browse **Watchlist news** (自选股新闻) by date. Open a session in **Company events** (公司活动) to read transcripts, listen to recordings or view bilingual pages. Enable [scheduled execution](#scheduled-execution) for ongoing collection. |
 
@@ -143,7 +143,7 @@ The [sample configuration](config/website.sample.json) limits access to this com
 
 To start research from the website, first follow the [code-is-cheap](https://github.com/noho/code-is-cheap) instructions to install `codex-agent-run` and its supporting tools. Then follow the [website guide](src/website/README.md#启用临时执行-agent) to set `execution.provider` in your local `config/website.json`. To manage scheduled tasks, configure the scheduler connection separately. After configuration, ask the agent to rebuild the configuration snapshot and restart the affected services.
 
-- In **Stocks**, choose **下载财报** to download filings, **译稿与季度总结** for a translated transcript and quarterly summary, or **梳理跨季度脉络** to compare calls. **执行协议** also offers data extraction and qualitative research. In **Execution history** (执行记录), choose **查看** to review results or **补充 / 继续** to add instructions.
+- In **Stocks**, choose **下载财报** to download filings, **译稿与季度总结** for a translated transcript and quarterly summary, or **发起梳理** to compare calls. **发起研究** also offers data extraction and qualitative research. In **Execution history** (执行记录), choose **查看** to review results or **补充 / 继续** to add instructions.
 - In **Company events**, select missing or outdated pages, choose **制作所选**, confirm the sessions and submit the [bilingual page task](handbook/活动双语译稿与网页.md#从累计清单选篇). Refresh the page when it finishes and choose **阅读** or **双语报告库**. Jump from a transcript to the matching recording when available.
 - In **Scheduled tasks** (调度任务), manage tasks or choose **立即执行** to run one now. The [resident scheduler agent](handbook/schedudle.md) handles requests. Check the scheduler records for progress and results.
 
