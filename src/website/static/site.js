@@ -58,6 +58,12 @@ if ($('#content')) {
     }
     return states[job.status]??job.status;
   }
+  function jobContext(job) {
+    if(job.payload.action!=='execute')return '';
+    const first=String(job.payload.prompt||'').split('\n').map(line=>line.trim()).find(Boolean);
+    if(!first)return '';
+    return first.length>60?first.slice(0,60)+'…':first;
+  }
   function jobTone(job) {
     if(job.status==='failed'||job.result?.error)return 'danger';
     if(job.status==='finished')return 'success';
@@ -314,18 +320,27 @@ if ($('#content')) {
         return [company, status, timeline, actions];
       })));
     } else if(['news','reports','transcript'].includes(page)) {
+      const grid=el('div',undefined,'document-grid');
       if(page==='news') {
         const groups=new Map();for(const doc of rows){const key=doc.display.group_date??'unknown';if(!groups.has(key))groups.set(key,[]);groups.get(key).push(doc);}
-        for(const documents of groups.values()){const section=el('section',undefined,'document-group');section.append(el('h2',documents[0].display.group_label));for(const doc of documents)section.append(documentCard(doc,'h3'));content.append(section);}
+        for(const documents of groups.values()){const section=el('section',undefined,'document-group');section.append(el('h2',documents[0].display.group_label));const groupGrid=el('div',undefined,'document-grid');for(const doc of documents)groupGrid.append(documentCard(doc,'h3'));section.append(groupGrid);content.append(section);}
       } else if(page==='reports') {
         const groups=new Map();for(const doc of rows){const key=doc.display.version_group??('file:'+doc.path);if(!groups.has(key))groups.set(key,[]);groups.get(key).push(doc);}
-        for(const documents of groups.values()){const card=documentCard(documents[0]);if(documents.length>1){const history=el('details',undefined,'report-history');history.append(summaryToggle('历史版本（'+(documents.length-1)+'）'));for(const doc of documents.slice(1))history.append(documentCard(doc,'h3'));card.append(history);}content.append(card);}
-      } else for(const doc of rows)content.append(documentCard(doc));
+        for(const documents of groups.values()){const card=documentCard(documents[0]);if(documents.length>1){const history=el('details',undefined,'report-history');history.append(summaryToggle('历史版本（'+(documents.length-1)+'）'));for(const doc of documents.slice(1))history.append(documentCard(doc,'h3'));card.append(history);}grid.append(card);}
+        content.append(grid);
+      } else { for(const doc of rows)grid.append(documentCard(doc));content.append(grid); }
     } else if(page==='plan') {
       content.append(table(['公司','财报发布日期'],rows.map(disclosureRow)));
     } else if(page==='jobs') {
       if(filter)rows=rows.filter(x=>jobState(x)===filter);
-      content.append(table(['任务','提交时间','状态','详情'],rows.map(x=>[x.payload.action==='schedule'?(x.payload.operation==='run'?'立即执行 · ':'')+x.payload.task:$('#run-form').elements.protocol.querySelector('option[value="'+x.payload.protocol+'"]')?.textContent??x.payload.protocol,formatDateTime(x.created),badge(jobState(x),jobTone(x)),button('查看',()=>showJob(x))])));
+      content.append(table(['任务','提交时间','状态','详情'],rows.map(x=>{
+        const label=el('div');
+        const kind=x.payload.action==='schedule'?(x.payload.operation==='run'?'立即执行 · ':'')+x.payload.task:$('#run-form').elements.protocol.querySelector('option[value="'+x.payload.protocol+'"]')?.textContent??x.payload.protocol;
+        label.append(kind);
+        const context=jobContext(x);
+        if(context)label.append(el('span',context,'muted'));
+        return [label,formatDateTime(x.created),badge(jobState(x),jobTone(x)),button('查看',()=>showJob(x))];
+      })));
     } else if(page==='tasks') {
       const status=taskData.recorded, summaryBar=el('div',undefined,'summary-bar');
       if(status.mode==='runner'){

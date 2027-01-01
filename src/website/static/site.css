@@ -113,6 +113,8 @@ tbody tr:hover { background: var(--soft) }
 .document-group { margin-bottom: var(--sp-6) }
 .document-group > h2 { color: var(--muted); font-size: var(--fs-small); font-weight: var(--fw-bold); margin-bottom: var(--sp-2) }
 .card { padding: var(--sp-4); margin-bottom: var(--sp-3); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg) }
+.document-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3); align-items: start }
+.document-grid > .card { margin-bottom: 0 }
 .card h2, .card h3 { font-size: var(--fs-title); margin: 0 }
 .card h2 a, .card h3 a { color: var(--ink) }
 .card h2 a:hover, .card h3 a:hover { color: var(--blue-ink) }
@@ -210,6 +212,10 @@ tbody tr:hover { background: var(--soft) }
 /* Hub shell: the shared gateway bar replaces the local masthead on every page */
 body.hub-mode .masthead { display: none }
 body.hub-mode.reader-page { --reader-top-offset: 52px }
+
+@media (max-width: 1000px) {
+  .document-grid { grid-template-columns: minmax(0, 1fr) }
+}
 
 @media (max-width: 900px) {
   .activities-table table, .announcements-table table { display: block; min-width: 0 }
