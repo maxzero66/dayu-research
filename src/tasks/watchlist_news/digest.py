@@ -91,6 +91,8 @@ def publish(run, output, companies, news_companies, cutoff, statuses, audit, eve
         raise ValueError('新闻事件与展示公司范围不一致')
     selected = [company for company in enabled if company['company_id'] in news_companies]
     total = len(enabled) + blocked
+    # Only real coverage gaps (partial/blocked) count here; valid-watermark
+    # tracking empties are normal coverage and carry the completed status.
     partial = blocked + sum(statuses.get(company['company_id']) == 'partial' for company in enabled)
     intro = f'# 自选股新闻\n\n截至 {readable_cutoff(cutoff)}'
     if selected:

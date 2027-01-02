@@ -96,6 +96,14 @@ class DigestTests(unittest.TestCase):
         self.assertNotIn('ID2', visible)
         self.assertNotIn(sha(self.source), visible)
 
+    def test_completed_coverage_omits_incomplete_coverage_warning(self):
+        publish(self.run, self.output, self.companies, {'a'}, '2026-10-25T20:00:00+08:00',
+                {'a': 'completed_with_stated_scope', 'b': 'completed_with_stated_scope'}, self.audit, [self.event])
+        visible = BeautifulSoup(MarkdownIt('commonmark').render((self.output / '自选股新闻汇总.md').read_text()),
+                                'html.parser').get_text()
+        self.assertNotIn('资料覆盖不完整', visible)
+        self.assertIn('本期收录 1 家公司 的相关新闻', visible)
+
     def test_empty_news_keeps_scope_and_does_not_hide_incomplete_coverage(self):
         for statuses, expected in [
             ({'a': 'partial', 'b': 'partial'}, '0 家公司完成检索，2 家检索不完整'),

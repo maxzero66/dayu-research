@@ -174,11 +174,13 @@ def _verified_file(run, evidence):
     return path.is_file() and path.stat().st_size > 0 and sha(path) == evidence.get('sha256')
 
 
-def _verified_structured_attempt(run, attempt):
+def _verified_structured_attempt(run, attempt, allow_empty=False):
+    status = attempt.get('status')
     if (attempt.get('success') is not True or attempt.get('complete') is not True
-            or attempt.get('status') != 'returned'
-            or not isinstance(attempt.get('records'), list) or not attempt['records']
-            or attempt.get('record_count') != len(attempt['records'])):
+            or status not in (('returned', 'empty') if allow_empty else ('returned',))
+            or not isinstance(attempt.get('records'), list)
+            or attempt.get('record_count') != len(attempt['records'])
+            or (status == 'returned') != bool(attempt['records'])):
         return False
     parsed = attempt.get('parsed')
     raw_pages = attempt.get('raw_pages')
@@ -191,11 +193,13 @@ def _verified_structured_attempt(run, attempt):
         parsed_doc = read(inside(run, parsed['path']))
     except (OSError, ValueError, json.JSONDecodeError):
         return False
-    if not isinstance(parsed_doc, dict) or parsed_doc.get('status') != 'returned':
+    if not isinstance(parsed_doc, dict) or parsed_doc.get('status') != status:
         return False
     parsed_records = parsed_doc.get('records')
     if not isinstance(parsed_records, list) or len(parsed_records) != len(attempt['records']):
         return False
+    if status == 'empty':
+        return parsed_records == []
     required = ('company_id', 'market', 'ticker', 'title', 'official_date', 'official_url',
                 'source_interface', 'query_window', 'provider', 'announcement_id')
     return all(isinstance(record, dict) and all(record.get(field) for field in required)
@@ -244,11 +248,12 @@ def _check_official(run, seeds, companies, complete):
                 if status == 'failed' or attempt.get('success') is not True:
                     error = attempt.get('error_type') or row.get('gap') or 'unknown'
                     raise ValueError(f'结构化官方公告查询失败（{label}：{error}），保留公司缺口')
-                if status == 'empty':
+                if status == 'empty' and row.get('data_source') != 'announcement_tracking':
                     raise ValueError(f'结构化官方公告查询无窗口内公告（{label}），保留公司缺口')
                 if status == 'truncated':
                     raise ValueError(f'结构化官方公告查询结果截断（{label}），保留公司缺口')
-                if status != 'returned' or not _verified_structured_attempt(run, attempt):
+                if status not in ('returned', 'empty') or not _verified_structured_attempt(
+                        run, attempt, allow_empty=(row.get('data_source') == 'announcement_tracking')):
                     raise ValueError(f'缺少结构化官方公告核查证据或依据已改变（{label}），保留公司缺口')
                 evidence_rows.append(dict(
                     provider=target['provider'], key=target['key'],

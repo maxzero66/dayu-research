@@ -128,16 +128,27 @@ class TrackingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '证据或依据已改变'):
             review._check_official(run, seeds, {'co': {}}, {'co'})
 
-    def test_window_filters_items_and_empty_result_keeps_partial(self):
+    def test_window_filters_items_and_empty_result_is_normal_coverage(self):
         task = json.loads(json.dumps(TASK))
         task['prior_rounds'][0]['new_material_announcements'][0]['official_date'] = '2026-12-28'
         self.round_files(task=task)
         run = self.init()
         rows = official.official_announcements(run)
         self.assertEqual(rows[0]['status'], 'empty')
+        self.assertTrue(rows[0]['complete'])
+        self.assertEqual(rows[0]['attempts'][-1]['record_count'], 0)
+        self.assertNotIn('gap', rows[0])
         seeds = read(run / 'workpapers/sources.json')
-        with self.assertRaisesRegex(ValueError, '无窗口内公告'):
+        evidence = review._check_official(run, seeds, {'co': {}}, {'co'})
+        self.assertEqual(len(evidence['co']), 1)
+        self.assertEqual(evidence['co'][0]['records_count'], 0)
+        attempt = rows[0]['attempts'][-1]
+        parsed_path = run / attempt['parsed']['path']
+        original = parsed_path.read_bytes()
+        parsed_path.write_bytes(b'{}')
+        with self.assertRaisesRegex(ValueError, '证据或依据已改变'):
             review._check_official(run, seeds, {'co': {}}, {'co'})
+        parsed_path.write_bytes(original)
 
     def test_missing_or_stale_watermark_fails_closed(self):
         missing = json.loads(json.dumps(STATE))
@@ -147,6 +158,7 @@ class TrackingTests(unittest.TestCase):
         rows = official.official_announcements(run)
         self.assertEqual(rows[0]['status'], 'failed')
         self.assertEqual(rows[0]['attempts'][-1]['error_type'], 'TrackingWatermarkMissing')
+        self.assertIn('gap', rows[0])
         with self.assertRaisesRegex(ValueError, '查询失败'):
             review._check_official(run, read(run / 'workpapers/sources.json'), {'co': {}}, {'co'})
 
@@ -158,6 +170,9 @@ class TrackingTests(unittest.TestCase):
         rows = official.official_announcements(run)
         self.assertEqual(rows[0]['status'], 'failed')
         self.assertEqual(rows[0]['attempts'][-1]['error_type'], 'TrackingWatermarkStale')
+        self.assertIn('gap', rows[0])
+        with self.assertRaisesRegex(ValueError, '查询失败'):
+            review._check_official(run, read(run / 'workpapers/sources.json'), {'co': {}}, {'co'})
 
     def test_future_round_after_cutoff_is_not_consumed(self):
         future_task = json.loads(json.dumps(TASK))

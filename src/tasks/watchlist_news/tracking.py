@@ -5,6 +5,11 @@ official announcements and ETF reports. This module reads its persisted
 records, snapshots the exact source files into the news run, and emits the
 same structured evidence shape used by the review gate. No exchange endpoint
 is queried here.
+
+Coverage semantics: a target whose watermark exists, is valid and fresh, and
+whose tracking record is complete with zero in-window items is normal coverage
+(status 'empty', no gap). Missing/invalid/stale watermarks or unusable records
+stay failed and keep the company gap.
 """
 import hashlib
 import json
@@ -360,6 +365,8 @@ def _attempt_for(run, dataset, target):
               or checked_until < dt(dataset['cutoff']) - timedelta(hours=12)):
             status, error_type, error = 'failed', 'TrackingWatermarkStale', '公告跟踪水位早于本轮窗口或超过 12 小时未更新'
         elif not records:
+            # Watermark is valid, fresh and the tracking record is complete, so
+            # zero in-window items is normal coverage rather than a gap.
             status, error_type, error = 'empty', None, None
         else:
             status, error_type, error = 'returned', None, None
@@ -451,7 +458,11 @@ def official_announcements(run, retry_failed=False):
                    diagnostic_codes=[d.get('code') for d in attempt['diagnostics']],
                    latest_attempt_at=attempt['completed_at'])
         if attempt['status'] == 'empty':
-            row['gap'] = '公告跟踪记录中窗口内无新增实质公告（空结果不等于无公告）'
+            # Valid watermark + complete tracking + zero in-window items is
+            # normal coverage, not a gap.
+            row.pop('gap', None)
+            row.pop('error_type', None)
+            row.pop('error', None)
         elif attempt['status'] == 'failed':
             row['gap'] = '公告跟踪消费失败：' + str(attempt.get('error_type') or 'unknown')
             row['error_type'] = attempt.get('error_type')
