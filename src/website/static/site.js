@@ -49,7 +49,7 @@ if ($('#content')) {
   const requestedCompany=initialParams.get('company');
   const initialCompany=(initialView==='reports'||initialView==='transcript') && requestedCompany ? requestedCompany : null;
   let pendingOpen=initialParams.get('open') || null;
-  const notes={activities:'活动日期按举办地，资料新增日按北京时间。选择缺篇或旧版制作本地网页。',stocks:'新登记公司自动纳入自选股新闻和公开活动资料收集。启停不影响财报下载。',news:'按信息截止日期分组，无法识别时按批次日期归档。列表时间为北京时间。',reports:'阅读业绩摘要、公司定性分析和估值报告。',plan:'按公司和实际财务期间汇总，日期采用官方公布的当地日期。可展开查看业绩公告或发布活动的依据。',announcements:'汇总持仓公告与 ETF 季报跟踪轮次；本地归档可打开已保存原件，官方链接指向披露来源。',jobs:'关闭网页不会取消任务。“运行结束”只表示执行进程已结束，交付结果和缺口请查看详情。',tasks:'由原调度 Agent 处理请求。维护是否生效、手动请求是否受理，请查看“执行记录”。',transcript:'按观察区间查看管理层的说法、行动与结果。如有季度总结，可从报告正文链接打开。'};
+  const notes={activities:'活动日期按举办地，资料新增日按北京时间。',stocks:'新登记公司自动纳入自选股新闻和公开活动资料收集。启停不影响财报下载。',news:'按信息截止日期分组，无法识别时按批次日期归档。列表时间为北京时间。',reports:'阅读业绩摘要、公司定性分析和估值报告。',plan:'按公司和实际财务期间汇总，日期采用官方公布的当地日期。可展开查看业绩公告或发布活动的依据。',announcements:'汇总持仓公告与 ETF 季报跟踪轮次；本地归档可打开已保存原件，官方链接指向披露来源。',jobs:'关闭网页不会取消任务。“运行结束”只表示执行进程已结束，交付结果和缺口请查看详情。',tasks:'由原调度 Agent 处理请求。维护是否生效、手动请求是否受理，请查看“执行记录”。',transcript:'按观察区间查看管理层的说法、行动与结果。如有季度总结，可从报告正文链接打开。'};
   const placeholders={activities:'搜索公司、活动或日期',stocks:'搜索公司、证券或事项',news:'搜索日期、公司或标题',reports:'搜索公司、证券或标题',plan:'搜索公司、证券或期间',announcements:'搜索公司、公告或日期',jobs:'搜索任务、公司或输入',tasks:'搜索任务名称或定义',transcript:'搜索公司、代码或标题'};
   const states={queued:'等待执行',running:'执行中',finished:'运行结束',failed:'失败',interrupted:'已中断，需核对',interrupted_checked:'中断已核对',dispatching:'正在投递',submitted:'已投递，待回执',unknown:'结果未核清',applied:'已生效',needs_input:'待补充'};
   function jobState(job) {
@@ -77,6 +77,42 @@ if ($('#content')) {
   function activityTone(status) { return ({同版:'success',旧版:'warning',缺篇:'danger',待核:'warning'})[status] ?? 'neutral'; }
   function runnerStatus(status) { return ({completed:'已完成',failed:'失败',timeout:'超时',running:'执行中'})[status] ?? (status||'未知'); }
   function runnerTone(status) { return ({completed:'success',failed:'danger',timeout:'danger',running:'info'})[status] ?? 'neutral'; }
+  const marketCodes={SSE:'SH',SZSE:'SZ',HKEX:'HK',NASDAQ:'US',NYSE:'US'};
+  function marketCode(value) {
+    const raw=String(value||'').trim();if(!raw)return '';
+    const code=raw.toUpperCase();
+    if(marketCodes[code])return marketCodes[code];
+    if(['SH','SZ','HK','US','TW'].includes(code))return code;
+    if(raw.includes('深圳证券交易所')||raw.includes('深')||code.includes('SZSE'))return 'SZ';
+    if(raw.includes('上海证券交易所')||raw.includes('沪')||code.includes('SSE'))return 'SH';
+    if(raw.includes('香港')||code.includes('HKEX')||code.includes('SEHK'))return 'HK';
+    if(raw.includes('纳斯达克')||raw.includes('纽交所')||code.includes('NASDAQ')||code.includes('NYSE'))return 'US';
+    if(raw.includes('台湾')||code.includes('TWSE'))return 'TW';
+    return '';
+  }
+  function inferMarket(ticker) {
+    const code=String(ticker||'').trim().toUpperCase();
+    if(/^\d{5}$/.test(code))return 'HK';
+    if(/^\d{6}$/.test(code)){if(/^[569]/.test(code))return 'SH';if(/^[0123]/.test(code))return 'SZ';}
+    if(/^[A-Z][A-Z0-9.-]*$/.test(code))return 'US';
+    return '';
+  }
+  function securityLabel(ticker,market) {
+    const code=String(ticker||'').trim();if(!code)return '';
+    const prefix=marketCode(market)||inferMarket(code);
+    return prefix?prefix+':'+code:code;
+  }
+  function securityText(list) { return (list||[]).map(s=>securityLabel(s?.ticker,s?.market)).filter(Boolean).join(' · '); }
+  function activityVerb(rows) {
+    const missing=(rows||[]).some(r=>r.status==='缺篇'), old=(rows||[]).some(r=>r.status==='旧版');
+    return missing&&old?'制作或更新':old?'更新':'制作';
+  }
+  function activityNote() {
+    const base='活动日期按举办地，资料新增日按北京时间。';
+    if(!$('#run-form option[value="activity"]'))return base+'尚未登记活动双语协议，仅供阅读。';
+    if(data.some(r=>r.selection))return base+'选择缺篇或旧版制作或更新本地网页。';
+    return base+(data.some(r=>r.status==='待核')?'待核场次需先核对资料，当前没有可制作或更新的缺篇或旧版场次。':'当前没有可制作或更新的缺篇或旧版场次。');
+  }
   function button(text, fn, cls='link-button') {const b=el('button',text,cls); b.type='button';b.addEventListener('click',guard(fn));return b;}
   function link(text,url) {const a=el('a',text);a.href=url;return a;}
   function icon(name, cls='icon') {
@@ -146,7 +182,7 @@ if ($('#content')) {
   }
   function disclosureRow(group) {
     const company=el('div',group.company.name);
-    company.append(el('span',group.securities.map(s=>s.ticker).join(' / '),'muted'),el('span',group.period.fiscal_year+' '+group.period.fiscal_period,'muted'));
+    company.append(el('span',securityText(group.securities),'muted'),el('span',group.period.fiscal_year+' '+group.period.fiscal_period,'muted'));
     const when=el('div',undefined,'plan-date');
     if(group.date){
       const [year,month,day]=group.date.split('-'),text=year+'年'+Number(month)+'月'+Number(day)+'日';
@@ -158,7 +194,7 @@ if ($('#content')) {
       const section=el('section',undefined,'plan-item'), fields=el('dl',undefined,'document-fields');
       section.append(el('h3',item.target.name));
       const values=[['计划标识',item.id],['资料或事件类别',item.target.category],['公司',item.company.name],
-        ['证券与市场（身份）',item.company.securities.map(s=>s.market+':'+s.ticker).join(' · ')],
+        ['证券与市场（身份）',securityText(item.company.securities)],
         ['实际财务期间',item.period.fiscal_year+' '+item.period.fiscal_period],['期间结束日',item.period.period_end??'未知'],
         ['原计划日期',item.planned_release.date??'日期未确认'],['原时间',item.planned_release.time_text??'时间未确认'],
         ['原时区',item.planned_release.timezone??'时区未确认'],['状态',item.status],['最近核查',item.last_checked_at]];
@@ -208,12 +244,13 @@ if ($('#content')) {
     const start=button('制作所选',()=>openRun('activity',null,null,selected()),'primary');
     const clear=button('清空选择',()=>{chosen.clear();show();});
     function update(){
-      start.textContent='制作所选（'+chosen.size+'）';
+      start.textContent=activityVerb(selected())+'所选（'+chosen.size+'）';
       start.disabled=!chosen.size;
       clear.hidden=!chosen.size;
     }
     const missing=rows.filter(r=>r.status==='缺篇');
-    bar.append(el('span',rows.length+' 场 · 缺篇 '+missing.length+' 场','muted'));
+    const counts=['缺篇','旧版','待核'].map(s=>[s,rows.filter(r=>r.status===s).length]).filter(([,n])=>n).map(([s,n])=>s+' '+n+' 场');
+    bar.append(el('span',[rows.length+' 场',...counts].join(' · '),'muted'));
     if($('#run-form option[value="activity"]')){
       if(data.some(r=>r.selection)){
         if(missing.length)bar.append(button('选择当前缺篇',()=>{chosen.clear();for(const r of missing)chosen.add(r);show();}));
@@ -234,7 +271,7 @@ if ($('#content')) {
         label.append(box);
       }
       label.append(el('strong',r.company));
-      company.append(label,el('span',[r.ticker,r.event_date||'日期待核'].filter(Boolean).join(' · '),'muted'));
+      company.append(label,el('span',[r.security||securityLabel(r.ticker,r.market),r.event_date||'日期待核'].filter(Boolean).join(' · '),'muted'));
       const event=el('div');
       event.append(el('span',r.category,'activity-tag'),el('span',r.title));
       const detail=el('details'), types={reading:'原稿',bilingual:'对照稿',audio:'录音',attachment:'附件'};
@@ -269,7 +306,7 @@ if ($('#content')) {
     else if(!rows.length)content.append(el('p','没有符合筛选条件的公告。','empty'));
     else content.append(table(['公司 / 日期','公告','来源 / 归档'],rows.map(r=>{
       const company=el('div',r.company||'未标注');
-      company.append(el('span',[r.market,r.official_date].filter(Boolean).join(' · '),'muted'));
+      company.append(el('span',[marketCode(r.market),r.official_date].filter(Boolean).join(' · '),'muted'));
       const doc=el('div');
       doc.append(el('span',r.category,'activity-tag'),el('span',r.title));
       if(r.document_id)doc.append(el('span',r.document_id,'muted'));
@@ -322,7 +359,7 @@ if ($('#content')) {
       ].filter(([protocol]) => available.has(protocol));
       content.append(table(['公司 / 证券提示','跟踪状态','跨季度脉络','快捷任务'],rows.map(c => {
         const company = el('div', c.display_name);
-        if (c.securities.length) company.append(el('span', c.securities.map(s => s.market + ':' + s.ticker).join(' · '), 'muted'));
+        if (c.securities.length) company.append(el('span', securityText(c.securities), 'muted'));
         const status = el('div', undefined, 'status-cell');
         status.append(badge(c.enabled ? '启用' : '停用', c.enabled ? 'success' : 'neutral'));
         if (watchVersion) status.append(button(c.enabled ? '停用' : '重新启用', () => toggleCompany(c, watchVersion), c.enabled ? 'link-button danger' : 'link-button'));
@@ -360,7 +397,7 @@ if ($('#content')) {
         const states=data.map(x=>x.runner).filter(Boolean);
         const failed=states.filter(x=>['failed','timeout'].includes(x.status)).length;
         const latest=states.map(x=>x.finished_at||x.last_success_at).filter(Boolean).sort().pop();
-        summaryBar.append(summaryItem('调度方式','scheduler_runner'),summaryItem('最近执行',states.length+'/'+data.length+' 个任务 · 失败 '+failed),summaryItem('最近完成',formatDateTime(latest)||'暂无'),summaryItem('调度连接',taskData.connection.message));
+        summaryBar.append(summaryItem('最近执行',states.length+'/'+data.length+' 个任务 · 失败 '+failed),summaryItem('最近完成',formatDateTime(latest)||'暂无'),summaryItem('调度连接',taskData.connection.message));
       } else {
         summaryBar.append(summaryItem('调度状态',status.status),summaryItem('下次唤醒（记录）',status.next_wake),summaryItem('调度连接',taskData.connection.message));
       }
@@ -405,6 +442,7 @@ if ($('#content')) {
       }
       else if(target==='activities'){
         data=value.items;warnings=value.warnings;
+        $('#page-note').textContent=activityNote();
         configureFilters([...new Set(data.map(x=>x.status))]);
         configureSelect($('#activity-kind'),'全部类型',[...new Set(data.map(x=>x.category).filter(Boolean))]);
         const showSort=data.length>=2 && data.some(r=>r.event_date) && data.some(r=>r.latest_added_date);
@@ -414,7 +452,7 @@ if ($('#content')) {
       else if(target==='plan'){data=disclosureGroups(value.items);$('#page-note').textContent=notes[target]+(value.updated_at?' 更新于 '+formatDateTime(value.updated_at):'');configureFilters([]);}
       else if(target==='announcements'){announcementMeta=value;data=value.items;configureFilters([...new Set(data.map(x=>x.category))],{all:'全部类别',label:'类别筛选'});}
       else if(target==='jobs'){data=value;configureFilters([...new Set(data.map(jobState))]);}
-      else if(target==='tasks'){taskData=value;data=value.items;configureFilters([]);if(value.recorded?.mode==='runner')$('#page-note').textContent='任务定义与触发配置来自 config/schedule/crontab；最近运行状态来自 scheduler_runner 记录。';}
+      else if(target==='tasks'){taskData=value;data=value.items;configureFilters([]);if(value.recorded?.mode==='runner')$('#page-note').textContent='任务定义与触发配置来自任务配置；最近运行状态由定时任务执行器记录提供。';}
       else {data=value;configureFilters([]);}
       if(activeCompany)$('#page-note').textContent+=' 当前按公司筛选：'+activeCompany+'，点左侧栏目可查看全部。';
       setViewState('ready');show();
@@ -439,7 +477,7 @@ if ($('#content')) {
   async function submitJob(payload){const serialized=JSON.stringify(payload);if(submittedPayload && submittedPayload!==serialized){beginRequest();payload.id=requestId;}submittedPayload=JSON.stringify(payload);return api(u('/api/jobs'),payload);}
   function initialRunPrompt(company){
     if (!company) return '';
-    const securities = company.securities.map(s => s.market + ':' + s.ticker).join('、');
+    const securities = company.securities.map(s => securityLabel(s.ticker, s.market)).join('、');
     return '公司：' + company.display_name + (securities ? '（' + securities + '）' : '');
   }
   function showRunInputHelp(form) {
@@ -473,10 +511,11 @@ if ($('#content')) {
     fields.prompt.value = parent ? '继续原任务。补充说明：\n' : initialRunPrompt(company);
     showRunInputHelp(fields);
     if(activities){
-      $('#run-title').textContent='制作活动网页 · '+activities.length+' 场';
+      const verb=activityVerb(activities);
+      $('#run-title').textContent=verb+'活动网页 · '+activities.length+' 场';
       for(const row of activities)list.append(el('li',activityLabel(row)));
       fields.prompt.placeholder='可补充资料要求或范围限制（选填）';
-      $('#run-input-note').textContent='仅处理以上场次，制作本地网页，中文原文直接保留，英文逐段翻译。对外发布需另行授权。';
+      $('#run-input-note').textContent='仅处理以上场次，'+verb+'本地网页，中文原文直接保留，英文逐段翻译。对外发布需另行授权。';
     }
     $('#run-dialog').showModal();
   }
@@ -491,7 +530,7 @@ if ($('#content')) {
   $('#run-form').addEventListener('submit',guard(async e=>{e.preventDefault();const f=e.target.elements;const payload={id:requestId,action:'execute',protocol:f.protocol.value,prompt:f.prompt.value};if(parentId)payload.parent_id=parentId;
     if(runActivities){
       payload.activities=runActivities.map(row=>row.selection);
-      if(!payload.prompt.trim())payload.prompt='为所选场次制作本地网页，中文原文直接保留，英文逐段翻译。';
+      if(!payload.prompt.trim())payload.prompt='为所选场次'+activityVerb(runActivities)+'本地网页，中文原文直接保留，英文逐段翻译。';
     }
     const submit=e.target.querySelector('button.primary');
     submit.disabled=true;

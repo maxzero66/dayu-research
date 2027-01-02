@@ -9,6 +9,7 @@ from src.web_transcript import events, library
 
 from .data import Conflict
 from .render import visible_text
+from .securities import infer_market, security_label
 
 
 PROTOCOL = 'handbook/活动双语译稿与网页.md'
@@ -42,13 +43,41 @@ def _rows(root, selected=None):
     return rows, warnings
 
 
+def _activity_markets(settings):
+    """Map catalog company/ticker to registered security market for display."""
+    try:
+        from .registry import company_scope
+        scope = company_scope(settings)
+    except Exception:
+        return {}
+    mapping = {}
+    for company in scope.get('companies', []):
+        names = {company.get('display_name'), company.get('company_id')}
+        for security in company.get('securities', []) or []:
+            ticker, market = security.get('ticker'), security.get('market')
+            if not ticker or not market:
+                continue
+            for name in names:
+                if name:
+                    mapping[(name, ticker)] = market
+            mapping.setdefault(ticker, market)
+    return mapping
+
+
 def activities(settings, *, selected=None):
     rows, warnings = _rows(settings.root, selected)
+    markets = _activity_markets(settings)
     result = []
     markdown = MarkdownIt('commonmark', {'html': False})
     for row in rows:
         item = {k: row.get(k) for k in ('company', 'display_name', 'ticker', 'event_date',
                 'latest_added_date', 'title', 'category', 'status', 'reason')}
+        ticker = item.get('ticker')
+        if isinstance(ticker, str) and ticker.strip():
+            market = (markets.get((row.get('display_name'), ticker))
+                      or markets.get((row.get('company'), ticker))
+                      or markets.get(ticker) or infer_market(ticker))
+            item['security'] = security_label(ticker, market)
         # The public view may contain Markdown links to private evidence.
         item['limitations'] = visible_text(markdown.parseInline(row['limitations'] or ''))
         item['materials'] = [

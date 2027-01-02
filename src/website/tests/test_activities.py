@@ -83,6 +83,15 @@ class ActivityTests(unittest.TestCase):
         client.cookies.clear()
         self.assertEqual(client.get('/public-events/assets/page/audio.ogg', follow_redirects=False).status_code, 303)
 
+    def test_activity_security_uses_registered_market_code(self):
+        row = dict(company='示例公司', display_name='示例公司', ticker='EXAMPLE', event_date='2026-03-02',
+                   latest_added_date='2026-03-03', title='示例投资者大会', category='公开活动',
+                   status='待核', reason=None, limitations=None, materials=[], candidates=[])
+        with patch('src.website.activities._rows', return_value=([row], [])):
+            item, = activities(self.settings)['items']
+        self.assertEqual(item['security'], 'US:EXAMPLE')
+        self.assertEqual(item['ticker'], 'EXAMPLE')
+
     def test_multiple_reports_only_link_verified_editions(self):
         pages = [dict(title='主会', html='main.html', status='同版', reading_sha256='a'*64),
                  dict(title='问答', html='qa.html', status='旧版', reading_sha256='b'*64),

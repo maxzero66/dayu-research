@@ -9,6 +9,7 @@ import re
 from markdown_it import MarkdownIt
 
 from .render import visible_text
+from .securities import infer_market, security_label
 
 
 HEADER_BYTES = 16 * 1024
@@ -154,19 +155,21 @@ def describe(path, content, kind=None, batch=None):
         ticker = match['ticker']
         company, suffix_count = re.subn(r'\s*(?:[｜|·]\s*)?(?:公司定性(?:分析|研究报告)|定性研究报告)\s*$', '', source_title or '')
         company = company.strip()
-        company = re.sub(r'\s*[（(]' + re.escape(ticker) + r'[）)]\s*$', '', company, flags=re.I).strip()
+        company = re.sub(r'\s*[（(]\s*' + re.escape(ticker) + r'(?:\.(?:HK|SH|SZ|US|TW))?\s*[）)]\s*$', '', company, flags=re.I).strip()
         known_company = bool(company and suffix_count)
         filename_date = parse_date(match['date'])
         explicit_date = labelled_date(intro, r'(?:研究)?基准日')
         baseline = explicit_date or filename_date
         cutoff_date = labelled_date(intro, r'信息(?:截止|截至)日?')
-        market, security = '', '代码 ' + ticker
-        for code, label in [('SZ', '深市'), ('SH', '沪市'), ('HK', '港股'), ('US', '美股'), ('TW', '台股')]:
+        market = ''
+        for code in ('SZ', 'SH', 'HK', 'US', 'TW'):
             if re.search(r'(?<![A-Za-z0-9])' + re.escape(ticker) + r'\.' + code + r'(?![A-Za-z0-9])', intro, re.I):
-                market, security = code, label + ' ' + ticker
+                market = code
                 break
         if not market and re.search(r'(?:NASDAQ|NYSE)\s*[:：]\s*' + re.escape(ticker) + r'(?![A-Za-z0-9])', intro, re.I):
-            market, security = 'US', '美股 ' + ticker
+            market = 'US'
+        market = market or infer_market(ticker)
+        security = security_label(ticker, market)
         revision = int(match['revision'] or 1)
         result.update(kind='qualitative', title=(company if known_company else ticker) + ' · 公司定性分析', revision=revision)
         result['subtitle'] = ('基准日 ' + day_label(baseline) if baseline else '基准日未标明') + ' · ' + security + (f' · v{revision}' if match['revision'] else '')

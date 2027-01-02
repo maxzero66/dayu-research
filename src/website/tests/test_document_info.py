@@ -62,7 +62,7 @@ class DocumentInfoTests(unittest.TestCase):
     def test_report_baseline_is_separate_from_cutoff_and_file_date(self):
         result = self.info('# 美的集团公司定性分析\n\n000333.SZ｜研究基准日：2026-10-31。信息截止：2026-10-30。', kind='reports', path='output/report/000333-公司定性分析-20261101.md')
         self.assertEqual(result['title'], '美的集团 · 公司定性分析')
-        self.assertEqual(result['subtitle'], '基准日 2026年10月31日 · 深市 000333')
+        self.assertEqual(result['subtitle'], '基准日 2026年10月31日 · SZ:000333')
         fields = {row['label']: row['value'] for row in result['details']}
         self.assertIn('10月30日', fields['信息截至'])
         self.assertIn('11月1日', fields['文件标注日期'])
@@ -73,6 +73,19 @@ class DocumentInfoTests(unittest.TestCase):
         self.assertEqual(result['title'], 'Booking Holdings · 公司定性分析')
         self.assertIn('10月31日', result['subtitle'])
         self.assertIn('协议文件命名约定', next(row['value'] for row in result['details'] if row['label'] == '研究基准日'))
+
+    def test_security_display_and_title_suffix_use_unified_market_code_format(self):
+        result = self.info('# 亚盛医药（06855.HK）｜定性研究报告\n\n公司与证券：代码06855。研究基准日：2026-12-30。',
+                           kind='reports', path='output/report/06855-公司定性分析-2026-12-30.md')
+        self.assertEqual(result['title'], '亚盛医药 · 公司定性分析')
+        self.assertIn('HK:06855', result['subtitle'])
+        for ticker, path, expected in [('09992', 'output/report/09992-公司定性分析-2026-12-30.md', 'HK:09992'),
+                                       ('000408', 'output/report/000408-公司定性分析-2026-12-30.md', 'SZ:000408'),
+                                       ('600845', 'output/report/600845-公司定性分析-2026-12-30.md', 'SH:600845'),
+                                       ('SY', 'output/report/SY-公司定性分析-2026-12-30.md', 'US:SY')]:
+            with self.subTest(ticker=ticker):
+                info = self.info('# 示例｜定性研究报告\n\n研究基准日：2026-12-30。', kind='reports', path=path)
+                self.assertIn(expected, info['subtitle'])
 
     def test_report_cutoff_day_label_stays_separate_from_baseline(self):
         path = 'output/report/X-公司定性分析-2026-12-01.md'
