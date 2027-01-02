@@ -157,10 +157,7 @@ def run(page, broker, plan_path, seed, output, check):
     activity = page.locator('.activities-table tbody tr')
     activity.first.wait_for()
     check('activity_reading_link_is_opaque',activity.locator('a').first.get_attribute('href').startswith('/activity-source/'))
-    page.select_option('#activity-kind', label='临时股东大会')
-    check('activity_type_filter', activity.count() == 0)
-    page.select_option('#activity-kind', label='公开活动')
-    page.select_option('#filter', label='缺篇')
+    check('single_activity_hides_noop_controls', page.locator('#activity-kind').is_hidden() and page.locator('#filter').is_hidden() and page.locator('#activity-date').is_hidden())
     page.get_by_role('button',name='选择当前缺篇').click()
     page.get_by_role('button',name='制作所选（1）').click()
     check('activity_bound_selection',dialog.locator('select').input_value()=='activity' and
