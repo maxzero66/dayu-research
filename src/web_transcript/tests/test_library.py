@@ -150,6 +150,26 @@ Three
         self.assertNotIn("可回听", home.select_one(".item").text)
         self.assertEqual(page.select_one(".toc-toggle")["aria-expanded"], "false")
 
+    def test_activity_report_card_and_heading_use_company_and_market_ticker(self):
+        record = Path(library.ROOT) / "records/companies/Example.json"
+        record.parent.mkdir(parents=True)
+        record.write_text(json.dumps({"schema_version": "0.1.0",
+            "company": {"name": "Example", "identifiers": ["NASDAQ: EXAMPLE"]}}, ensure_ascii=False))
+        plan = self.build()
+        rep, = read(plan.parent / "config.json")["reports"]
+        folder = plan.parent / "site"
+        home = BeautifulSoup((folder / "index.html").read_text(), "html.parser")
+        page = BeautifulSoup((folder / rep["html"]).read_text(), "html.parser")
+        payload = json.loads(page.select_one("#payload").string)
+        self.assertEqual(payload["company"], "Example")
+        self.assertEqual(payload["security"], "US:EXAMPLE")
+        self.assertEqual(home.select_one(".item h3").text, "Example · US:EXAMPLE · A & B")
+        self.assertEqual(page.select_one("#heroTitle").text, "Example · US:EXAMPLE · A & B")
+        # The company name already at the start of the source heading is not repeated.
+        self.assertEqual(site._display_title({"title": "Example 投资者交流", "company": "Example", "security": "US:EXAMPLE"}),
+                         "Example · US:EXAMPLE · 投资者交流")
+        self.assertEqual(site._display_title({"title": "无证券活动", "company": "Example"}), "无证券活动")
+
     def test_restyle_keeps_the_reviewed_edition_and_rejects_concurrent_change(self):
         with self.assertRaisesRegex(ValueError, "没有可更新"):
             library.restyle()

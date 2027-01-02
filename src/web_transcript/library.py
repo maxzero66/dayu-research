@@ -173,6 +173,39 @@ def _read_source(src, reports, previous, inputs, local_id=None, continuous_audio
     return rep, data
 
 
+def _registered_ticker(company):
+    path = ROOT / "records/companies" / f"{company}.json"
+    if not company or not path.is_file():
+        return None
+    try:
+        from src.tasks.company_scope import registered_companies
+        info = registered_companies(directory=path.parent, names=[company]).get(company) or {}
+    except (ValueError, OSError, KeyError, ImportError):
+        return None
+    securities = info.get("securities") or []
+    return securities[0].get("ticker") if securities else None
+
+
+def _display_identity(data, path, event=None):
+    company = ""
+    ticker = ""
+    if isinstance(event, dict):
+        company = event.get("display_name") or event.get("company") or ""
+        ticker = event.get("ticker") or ""
+    if not isinstance(company, str) or not company.strip():
+        parts = Path(path).parts
+        company = parts[1] if len(parts) > 2 and parts[0] == "1财报" else ""
+    company = company.strip() if isinstance(company, str) else ""
+    if not isinstance(ticker, str) or not ticker.strip():
+        ticker = _registered_ticker(company) or ""
+    if company:
+        data["company"] = company
+    if isinstance(ticker, str) and ticker.strip():
+        from src.website.securities import security_label
+        data["security"] = security_label(ticker.strip())
+    return data
+
+
 def _json(value):
     return (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode()
 
@@ -313,6 +346,7 @@ def build(sources, *, local_id=None, source="public", event_id=None, catalog_sha
             categories[rep["html"]] = event["category"]
             if continuous_audio and not data.get("audioFile"):
                 raise ValueError("缺少录音，不能调整播放时间轴")
+        _display_identity(data, rep.get("sourceMd") or draft, event if event_id else None)
         reports[rid] = rep
         selected.add(rid)
         previous[rid] = data

@@ -305,7 +305,21 @@ def parse_report(cfg, rep, *, for_render=False):
 def _display_title(merged):
     # The page and the library already identify the bilingual format.
     title = merged["title"]
-    return title.removesuffix("（中英文对照）").strip() or title
+    title = title.removesuffix("（中英文对照）").strip() or title
+    company = merged.get("company").strip() if isinstance(merged.get("company"), str) else ""
+    security = merged.get("security").strip() if isinstance(merged.get("security"), str) else ""
+    if not security:
+        return title
+    prefix = " · ".join(part for part in (company, security) if part)
+    if title == prefix or title.startswith(prefix + " · "):
+        return title
+    for lead in (company, security):
+        if lead and title.startswith(lead):
+            rest = title[len(lead):].lstrip(" ·｜|：:-—").strip()
+            if rest:
+                title = rest
+            break
+    return prefix + " · " + title
 
 
 def _card_html(merged, filename, category=""):
@@ -347,7 +361,7 @@ def report_page(site, merged, *, category=""):
         "LANGUAGE": "中文原文" if merged.get("language") == "zh" else "中英对照",
         "CONTENTS": "时间轴" if merged.get("audioFile") else "段落目录",
         "CATEGORY": _esc(category),
-        "TITLE": _esc(merged["title"]),
+        "TITLE": _esc(_display_title(merged)),
         "HEADING": _esc(_display_title(merged)),
         "SITE_TICKER": _esc(site["ticker"]),
         "DATA": json.dumps(merged, ensure_ascii=False).replace("<", r"\u003c"),
