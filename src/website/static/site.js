@@ -117,7 +117,7 @@ if ($('#content')) {
     for(const field of doc.display.details)fields.append(el('dt',field.label),el('dd',field.value));details.append(fields);card.append(details);return card;
   }
   function searchMatch(row) {const q=$('#search').value.trim().toLowerCase();return !q||JSON.stringify(row).toLowerCase().includes(q);}
-  function configureFilters(values) {const selected=$('#filter').value;$('#filter').replaceChildren(new Option('全部状态',''),...values.map(v=>new Option(v,v)));if(values.includes(selected))$('#filter').value=selected;}
+  function configureFilters(values) {const selected=$('#filter').value;$('#filter').hidden=values.length===0;$('#filter').replaceChildren(new Option('全部状态',''),...values.map(v=>new Option(v,v)));if(values.includes(selected))$('#filter').value=selected;}
   function disclosureGroups(items) {
     const groups=new Map();
     for(const item of items){
@@ -374,7 +374,7 @@ if ($('#content')) {
     $('#activity-kind').hidden=$('#activity-date').hidden=target!=='activities';
     if(target!=='activities')$('#activity-kind').value='';
     $('#search').placeholder=target==='activities'?'搜索公司、活动或日期':'搜索公司、证券或事项';
-    $('#filter').hidden=target==='plan';$('#add').hidden=target!=='tasks';$('#search').value='';
+    $('#filter').hidden=!['stocks','activities','announcements','jobs'].includes(target);$('#add').hidden=target!=='tasks';$('#search').value='';
     document.querySelectorAll('[data-page]').forEach(n=>n.setAttribute('aria-current',n.dataset.page===target?'page':'false'));
     $('#content').replaceChildren(el('p','正在读取…','empty'));
     try {
