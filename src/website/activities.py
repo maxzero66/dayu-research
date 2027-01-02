@@ -43,30 +43,40 @@ def _rows(root, selected=None):
     return rows, warnings
 
 
-def _activity_markets(settings):
-    """Map catalog company/ticker to registered security market for display."""
+def _activity_index(settings):
+    """Map catalog company/ticker to registered security and short display name."""
     try:
         from .registry import company_scope
         scope = company_scope(settings)
     except Exception:
-        return {}
-    mapping = {}
+        return {}, {}, {}
+    by_pair, by_ticker, names = {}, {}, {}
     for company in scope.get('companies', []):
-        names = {company.get('display_name'), company.get('company_id')}
+        short = company.get('display_name') or company.get('company_id')
+        aliases = {company.get('display_name'), company.get('company_id')}
         for security in company.get('securities', []) or []:
             ticker, market = security.get('ticker'), security.get('market')
-            if not ticker or not market:
+            if not ticker:
                 continue
-            for name in names:
+            label = security.get('security') or security_label(ticker, market or infer_market(ticker))
+            if not label:
+                continue
+            for name in aliases:
                 if name:
-                    mapping[(name, ticker)] = market
-            mapping.setdefault(ticker, market)
-    return mapping
+                    by_pair[(name, ticker)] = label
+            by_ticker.setdefault(ticker, label)
+            if isinstance(ticker, str) and ticker.isdigit() and len(ticker) <= 5:
+                by_ticker.setdefault(ticker.zfill(5), label)
+            if isinstance(short, str) and short.strip():
+                names.setdefault(ticker, short.strip())
+                if isinstance(ticker, str) and ticker.isdigit() and len(ticker) <= 5:
+                    names.setdefault(ticker.zfill(5), short.strip())
+    return by_pair, by_ticker, names
 
 
 def activities(settings, *, selected=None):
     rows, warnings = _rows(settings.root, selected)
-    markets = _activity_markets(settings)
+    by_pair, by_ticker, names = _activity_index(settings)
     result = []
     markdown = MarkdownIt('commonmark', {'html': False})
     for row in rows:
@@ -74,10 +84,15 @@ def activities(settings, *, selected=None):
                 'latest_added_date', 'title', 'category', 'status', 'reason')}
         ticker = item.get('ticker')
         if isinstance(ticker, str) and ticker.strip():
-            market = (markets.get((row.get('display_name'), ticker))
-                      or markets.get((row.get('company'), ticker))
-                      or markets.get(ticker) or infer_market(ticker))
-            item['security'] = security_label(ticker, market)
+            padded = ticker.zfill(5) if ticker.isdigit() else ticker
+            item['security'] = (by_pair.get((row.get('display_name'), ticker))
+                                or by_pair.get((row.get('company'), ticker))
+                                or by_ticker.get(ticker) or by_ticker.get(padded)
+                                or security_label(ticker, infer_market(ticker)))
+            short = names.get(ticker) or names.get(padded)
+            if short:
+                item['company'] = short
+                item['display_name'] = short
         # The public view may contain Markdown links to private evidence.
         item['limitations'] = visible_text(markdown.parseInline(row['limitations'] or ''))
         item['materials'] = [

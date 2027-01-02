@@ -178,6 +178,19 @@ class WebTests(unittest.TestCase):
         self.assertEqual(soup.select_one('.document-heading h1').get_text(), 'plain')
         self.assertIsNotNone(soup.select_one('.prose h1'))
 
+    def test_report_reading_page_uses_unified_title_and_replaces_original_heading(self):
+        from bs4 import BeautifulSoup
+        self.login()
+        path = self.settings.root / 'output/report/600845-估值-2026-12-19.md'
+        path.write_text('# 上海宝信软件股份有限公司｜估值报告\n\n正文。')
+        register(self.settings.root, '宝信软件', ['600845.SH', '900926.SH', '上海宝信软件股份有限公司'])
+        doc = self.client.get('/api/documents/reports').json()[0]
+        self.assertEqual(doc['display']['title'], '宝信软件 · SH:600845 · 估值报告 · 2026-12-19')
+        soup = BeautifulSoup(self.client.get(doc['url']).text, 'html.parser')
+        self.assertEqual(soup.select_one('.document-heading h1').get_text(), doc['display']['title'])
+        self.assertEqual(len(soup.select('.prose h1')), 0)
+        self.assertIn('正文', soup.select_one('.prose').get_text())
+
     def test_first_use_requires_registry_and_only_creates_watchlist_on_disable(self):
         import shutil
         self.login()
@@ -228,6 +241,9 @@ class WebTests(unittest.TestCase):
             data=client.get('/api/plan').json()
             self.assertIsNone(data['items'][0]['planned_release']['date'])
             self.assertEqual(data['items'][0]['company']['securities'][0]['ticker'],'00700')
+            self.assertEqual(data['items'][0]['company']['securities'][0]['security'],'HK:00700')
+            self.assertEqual(data['items'][0]['company']['display_name'],'示例公司（虚构）')
+            self.assertEqual(data['items'][0]['company']['name'],'示例公司（虚构）')
             self.assertEqual([ref['url'] for ref in data['items'][0]['links'][:3]],[None,None,'https://example.com/official'])
             self.assertTrue(data['items'][0]['links'][3]['url'].startswith('/read?'))
             listing=client.get('/api/companies').json()

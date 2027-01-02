@@ -77,32 +77,7 @@ if ($('#content')) {
   function activityTone(status) { return ({同版:'success',旧版:'warning',缺篇:'danger',待核:'warning'})[status] ?? 'neutral'; }
   function runnerStatus(status) { return ({completed:'已完成',failed:'失败',timeout:'超时',running:'执行中'})[status] ?? (status||'未知'); }
   function runnerTone(status) { return ({completed:'success',failed:'danger',timeout:'danger',running:'info'})[status] ?? 'neutral'; }
-  const marketCodes={SSE:'SH',SZSE:'SZ',HKEX:'HK',NASDAQ:'US',NYSE:'US'};
-  function marketCode(value) {
-    const raw=String(value||'').trim();if(!raw)return '';
-    const code=raw.toUpperCase();
-    if(marketCodes[code])return marketCodes[code];
-    if(['SH','SZ','HK','US','TW'].includes(code))return code;
-    if(raw.includes('深圳证券交易所')||raw.includes('深')||code.includes('SZSE'))return 'SZ';
-    if(raw.includes('上海证券交易所')||raw.includes('沪')||code.includes('SSE'))return 'SH';
-    if(raw.includes('香港')||code.includes('HKEX')||code.includes('SEHK'))return 'HK';
-    if(raw.includes('纳斯达克')||raw.includes('纽交所')||code.includes('NASDAQ')||code.includes('NYSE'))return 'US';
-    if(raw.includes('台湾')||code.includes('TWSE'))return 'TW';
-    return '';
-  }
-  function inferMarket(ticker) {
-    const code=String(ticker||'').trim().toUpperCase();
-    if(/^\d{5}$/.test(code))return 'HK';
-    if(/^\d{6}$/.test(code)){if(/^[569]/.test(code))return 'SH';if(/^[0123]/.test(code))return 'SZ';}
-    if(/^[A-Z][A-Z0-9.-]*$/.test(code))return 'US';
-    return '';
-  }
-  function securityLabel(ticker,market) {
-    const code=String(ticker||'').trim();if(!code)return '';
-    const prefix=marketCode(market)||inferMarket(code);
-    return prefix?prefix+':'+code:code;
-  }
-  function securityText(list) { return (list||[]).map(s=>securityLabel(s?.ticker,s?.market)).filter(Boolean).join(' · '); }
+  function securityText(list) { return (list||[]).map(s=>s?.security).filter(Boolean).join(' · '); }
   function activityVerb(rows) {
     const missing=(rows||[]).some(r=>r.status==='缺篇'), old=(rows||[]).some(r=>r.status==='旧版');
     return missing&&old?'制作或更新':old?'更新':'制作';
@@ -178,10 +153,10 @@ if ($('#content')) {
       group.sources=[...reports,...events].flatMap(item=>item.links);
       group.securities=[...new Map(group.items.flatMap(item=>item.company.securities).map(security=>[JSON.stringify([security.market,security.ticker]),security])).values()];
     }
-    return [...groups.values()].sort((a,b)=>Number(a.date===null)-Number(b.date===null)||(a.date??'').localeCompare(b.date??'')||a.company.name.localeCompare(b.company.name,'zh-CN')||a.key.localeCompare(b.key));
+    return [...groups.values()].sort((a,b)=>Number(a.date===null)-Number(b.date===null)||(a.date??'').localeCompare(b.date??'')||(a.company.display_name||a.company.name).localeCompare(b.company.display_name||b.company.name,'zh-CN')||a.key.localeCompare(b.key));
   }
   function disclosureRow(group) {
-    const company=el('div',group.company.name);
+    const company=el('div',group.company.display_name||group.company.name);
     company.append(el('span',securityText(group.securities),'muted'),el('span',group.period.fiscal_year+' '+group.period.fiscal_period,'muted'));
     const when=el('div',undefined,'plan-date');
     if(group.date){
@@ -271,7 +246,7 @@ if ($('#content')) {
         label.append(box);
       }
       label.append(el('strong',r.company));
-      company.append(label,el('span',[r.security||securityLabel(r.ticker,r.market),r.event_date||'日期待核'].filter(Boolean).join(' · '),'muted'));
+      company.append(label,el('span',[r.security,r.event_date||'日期待核'].filter(Boolean).join(' · '),'muted'));
       const event=el('div');
       event.append(el('span',r.category,'activity-tag'),el('span',r.title));
       const detail=el('details'), types={reading:'原稿',bilingual:'对照稿',audio:'录音',attachment:'附件'};
@@ -306,7 +281,7 @@ if ($('#content')) {
     else if(!rows.length)content.append(el('p','没有符合筛选条件的公告。','empty'));
     else content.append(table(['公司 / 日期','公告','来源 / 归档'],rows.map(r=>{
       const company=el('div',r.company||'未标注');
-      company.append(el('span',[marketCode(r.market),r.official_date].filter(Boolean).join(' · '),'muted'));
+      company.append(el('span',[r.security,r.official_date].filter(Boolean).join(' · '),'muted'));
       const doc=el('div');
       doc.append(el('span',r.category,'activity-tag'),el('span',r.title));
       if(r.document_id)doc.append(el('span',r.document_id,'muted'));
@@ -477,7 +452,7 @@ if ($('#content')) {
   async function submitJob(payload){const serialized=JSON.stringify(payload);if(submittedPayload && submittedPayload!==serialized){beginRequest();payload.id=requestId;}submittedPayload=JSON.stringify(payload);return api(u('/api/jobs'),payload);}
   function initialRunPrompt(company){
     if (!company) return '';
-    const securities = company.securities.map(s => securityLabel(s.ticker, s.market)).join('、');
+    const securities = company.securities.map(s => s.security).filter(Boolean).join('、');
     return '公司：' + company.display_name + (securities ? '（' + securities + '）' : '');
   }
   function showRunInputHelp(form) {

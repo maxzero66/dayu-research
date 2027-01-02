@@ -5,6 +5,7 @@ from pathlib import PurePosixPath
 from src.tasks.company_scope import select, match_legacy_company
 
 from .files import Files
+from .securities import security_label
 
 
 def company_scope(settings):
@@ -65,7 +66,9 @@ def company_scope(settings):
         return {
             'companies': [
                 {'company_id': c['name'], 'display_name': c['name'],
-                 'securities': c['securities'], 'enabled': c['enabled']}
+                 'securities': [dict(s, security=security_label(s.get('ticker'), s.get('market')))
+                                for s in c['securities']],
+                 'enabled': c['enabled']}
                 for c in scope['companies']
             ],
             'registry_version': scope['registry_sha256'],

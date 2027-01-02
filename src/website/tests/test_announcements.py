@@ -96,6 +96,33 @@ class AnnouncementTests(unittest.TestCase):
         self.assertEqual(page.headers['content-type'], 'application/pdf')
         self.assertIn('data-page="announcements"', client.get('/').text)
 
+    def test_announcement_security_uses_ticker_and_registered_short_name(self):
+        day = self.root / 'records/reviews/announcement-track-20261231'
+        day.mkdir(parents=True)
+        task = {
+            'task_id': 'announcement-track-20261231',
+            'run_at': '2026-12-31T23:00:00+08:00',
+            'new_material_announcements': [{
+                'company': '示例公司（全称）', 'market': 'NASDAQ', 'title': '示例公告',
+                'official_date': '2026-12-31', 'document_id': 'EXAMPLE_20261231_ABC',
+                'local_path': '1财报/示例公司/公告/EXAMPLE-示例公司-公告-20261231.pdf',
+            }, {
+                'company': '宝信软件', 'market': 'SSE', 'title': '宝信公告',
+                'official_date': '2026-12-30', 'document_id': '600845_20261230_XYZ',
+                'local_path': '1财报/宝信软件/公司治理/2026-12-30/600845-宝信软件-公告-20261230.pdf',
+            }],
+        }
+        (day / 'task.json').write_text(json.dumps(task, ensure_ascii=False))
+        items = {item['title']: item for item in self.repo.announcements()['items']}
+        registered = items['示例公告']
+        self.assertEqual(registered['company'], '示例公司')
+        self.assertEqual(registered['ticker'], 'EXAMPLE')
+        self.assertEqual(registered['security'], 'US:EXAMPLE')
+        unregistered = items['宝信公告']
+        self.assertEqual(unregistered['company'], '宝信软件')
+        self.assertEqual(unregistered['ticker'], '600845')
+        self.assertEqual(unregistered['security'], 'SH:600845')
+
     def test_malformed_record_is_reported_as_warning(self):
         path = self.root / 'records/reviews/announcement-track-20261231/task.json'
         path.parent.mkdir(parents=True)

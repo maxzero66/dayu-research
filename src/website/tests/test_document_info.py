@@ -61,8 +61,8 @@ class DocumentInfoTests(unittest.TestCase):
 
     def test_report_baseline_is_separate_from_cutoff_and_file_date(self):
         result = self.info('# 美的集团公司定性分析\n\n000333.SZ｜研究基准日：2026-10-31。信息截止：2026-10-30。', kind='reports', path='output/report/000333-公司定性分析-20261101.md')
-        self.assertEqual(result['title'], '美的集团 · 公司定性分析')
-        self.assertEqual(result['subtitle'], '基准日 2026年10月31日 · SZ:000333')
+        self.assertEqual(result['title'], '美的集团 · SZ:000333 · 公司定性分析')
+        self.assertEqual(result['subtitle'], '基准日 2026年10月31日')
         fields = {row['label']: row['value'] for row in result['details']}
         self.assertIn('10月30日', fields['信息截至'])
         self.assertIn('11月1日', fields['文件标注日期'])
@@ -70,22 +70,24 @@ class DocumentInfoTests(unittest.TestCase):
 
     def test_report_filename_contract_is_baseline_not_generation(self):
         result = self.info('# Booking Holdings（BKNG）公司定性分析\n\n信息截止：2026年10月30日。', kind='reports', path='output/report/BKNG-公司定性分析-2026-10-31.md')
-        self.assertEqual(result['title'], 'Booking Holdings · 公司定性分析')
+        self.assertEqual(result['title'], 'Booking Holdings · US:BKNG · 公司定性分析')
         self.assertIn('10月31日', result['subtitle'])
         self.assertIn('协议文件命名约定', next(row['value'] for row in result['details'] if row['label'] == '研究基准日'))
 
     def test_security_display_and_title_suffix_use_unified_market_code_format(self):
         result = self.info('# 亚盛医药（06855.HK）｜定性研究报告\n\n公司与证券：代码06855。研究基准日：2026-12-30。',
                            kind='reports', path='output/report/06855-公司定性分析-2026-12-30.md')
-        self.assertEqual(result['title'], '亚盛医药 · 公司定性分析')
-        self.assertIn('HK:06855', result['subtitle'])
+        self.assertEqual(result['title'], '亚盛医药 · HK:06855 · 公司定性分析')
+        self.assertEqual(result['subtitle'], '基准日 2026年12月30日')
+        self.assertNotIn('HK:06855', result['subtitle'])
         for ticker, path, expected in [('09992', 'output/report/09992-公司定性分析-2026-12-30.md', 'HK:09992'),
                                        ('000408', 'output/report/000408-公司定性分析-2026-12-30.md', 'SZ:000408'),
                                        ('600845', 'output/report/600845-公司定性分析-2026-12-30.md', 'SH:600845'),
                                        ('SY', 'output/report/SY-公司定性分析-2026-12-30.md', 'US:SY')]:
             with self.subTest(ticker=ticker):
                 info = self.info('# 示例｜定性研究报告\n\n研究基准日：2026-12-30。', kind='reports', path=path)
-                self.assertIn(expected, info['subtitle'])
+                self.assertIn(expected, info['title'])
+                self.assertNotIn(expected, info['subtitle'])
 
     def test_report_cutoff_day_label_stays_separate_from_baseline(self):
         path = 'output/report/X-公司定性分析-2026-12-01.md'
@@ -131,7 +133,7 @@ class DocumentInfoTests(unittest.TestCase):
         docs = repo.documents('reports')
         self.assertEqual(len(docs), 2)
         for doc in docs:
-            self.assertEqual(doc['display']['title'], '示例 · 公司定性分析')
+            self.assertEqual(doc['display']['title'], '示例 · US:EXAMPLE · 公司定性分析')
             self.assertIsNotNone(doc['display']['version_group'])
             raw = (settings.root / doc['path']).read_bytes()
             self.assertEqual(doc['display'], repo.document_info(doc['path'], raw))
@@ -162,6 +164,57 @@ class DocumentInfoTests(unittest.TestCase):
         listed = repo.documents('reports')[0]
         self.assertEqual(listed['display'], repo.document_info(listed['path'], raw))
         self.assertEqual(listed['display']['kind'], 'news')
+
+    def test_report_and_timeline_titles_use_company_security_type_and_period(self):
+        names = {'600845': '宝信软件', '00700': '腾讯控股', '200596': '古井贡酒'}
+        cases = [
+            ('output/report/600845/600845-估值-2026-12-19.md', '# 上海宝信软件股份有限公司｜估值报告',
+             '宝信软件 · SH:600845 · 估值报告 · 2026-12-19'),
+            ('output/report/600845/600845-2026Q3-业绩摘要-2026-12-28.md', '# 宝信软件｜2026年第三季度业绩摘要',
+             '宝信软件 · SH:600845 · 业绩摘要 · 2026Q3'),
+            ('output/report/600845/600845-IDC产能与利润测算-2026-12-19.md', '# 宝信软件 IDC 测算',
+             '宝信软件 · SH:600845 · IDC产能与利润测算 · 2026-12-19'),
+            ('output/report/600845/600845-当前估值速览-2026-12-19.md', '# 宝信软件｜当前估值速览',
+             '宝信软件 · SH:600845 · 当前估值速览 · 2026-12-19'),
+            ('output/transcript/600845-2025Q1-2026Q3-电话会说法脉络.md', '# 宝信软件（600845）电话会跨季度脉络',
+             '宝信软件 · SH:600845 · 电话会说法脉络 · 2025Q1–2026Q3'),
+            ('output/transcript/600845-2025Q1-2026Q3-电话会说法脉络-v2.md', '# 宝信软件（600845）电话会跨季度脉络',
+             '宝信软件 · SH:600845 · 电话会说法脉络 · 2025Q1–2026Q3 · v2'),
+            ('output/report/00700/00700-估值-2026-12-28.md', '# 腾讯控股（00700.HK）｜十年估值研究报告',
+             '腾讯控股 · HK:00700 · 估值报告 · 2026-12-28'),
+        ]
+        for path, text, expected in cases:
+            kind = 'transcript' if path.startswith('output/transcript/') else 'reports'
+            with self.subTest(path=path):
+                info = describe(path, text, kind, company_names=names)
+                self.assertEqual(info['title'], expected)
+                self.assertTrue(info['friendly'])
+                self.assertEqual(info['subtitle'], '')
+        missing = describe('output/report/600845/600845-估值-2026-12-19.md', '# 估值', 'reports', company_names={})
+        self.assertEqual(missing['title'], 'SH:600845 · 估值报告 · 2026-12-19')
+        plain = describe('output/report/plain.md', '# 原文标题', 'reports', company_names=names)
+        self.assertFalse(plain['friendly'])
+        self.assertEqual(plain['title'], 'plain')
+
+    def test_qualitative_title_uses_registered_short_name_and_keeps_version_group(self):
+        names = {'600845': '宝信软件', '06855': '亚盛医药'}
+        on = describe('output/report/600845/600845-公司定性分析-2026-12-19.md',
+                      '# 上海宝信软件股份有限公司｜定性研究报告\n\n研究基准日：2026-12-19。',
+                      'reports', company_names=names)
+        old = describe('output/report/600845/600845-公司定性分析-2026-12-19-v2.md',
+                       '# 宝信软件｜公司定性分析\n\n研究基准日：2026-12-19。',
+                       'reports', company_names=names)
+        overseas = describe('output/report/06855/06855-公司定性分析-2026-12-30.md',
+                            '# 亚盛医药（06855.HK）｜定性研究报告\n\n研究基准日：2026-12-30。',
+                            'reports', company_names=names)
+        self.assertEqual(on['title'], '宝信软件 · SH:600845 · 公司定性分析')
+        self.assertEqual(on['subtitle'], '基准日 2026年12月19日')
+        self.assertEqual(old['title'], '宝信软件 · SH:600845 · 公司定性分析')
+        self.assertEqual(old['subtitle'], '基准日 2026年12月19日 · v2')
+        self.assertEqual(on['version_group'], old['version_group'])
+        self.assertEqual(overseas['title'], '亚盛医药 · HK:06855 · 公司定性分析')
+        self.assertNotEqual(on['version_group'], overseas['version_group'])
+
 
 class TranscriptRevisionTests(unittest.TestCase):
     def test_canonical_revision_respects_configured_patterns(self):

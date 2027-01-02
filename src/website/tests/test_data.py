@@ -26,7 +26,7 @@ class DataTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), before)
         rows = self.repo.watchlist()['value']['companies']
         self.assertEqual({c['company_id']: c['securities'] for c in rows},
-                         {'新登记': [], '示例公司': [{'market': 'US', 'ticker': 'EXAMPLE'}]})
+                         {'新登记': [], '示例公司': [{'market': 'US', 'ticker': 'EXAMPLE', 'security': 'US:EXAMPLE'}]})
         self.assertNotIn('PRIVATE_', str(rows))
 
     def test_legacy_and_explicit_opt_outs_are_preserved(self):

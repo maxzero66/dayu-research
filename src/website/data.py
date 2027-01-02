@@ -13,7 +13,8 @@ import uuid
 
 from .config import unique_json
 from .files import Files
-from .document_info import HEADER_BYTES, describe, matches_glob
+from .document_info import HEADER_BYTES, describe, matches_glob, ticker_keys
+from .securities import market_code, security_label
 
 
 def _timestamp(value):
@@ -90,6 +91,56 @@ class Repository:
             return self.client.call('company_scope')
         except OSError:
             raise ValueError('无法读取登记公司，请检查执行启动器 A 是否在线。') from None
+
+    def _scope_companies(self):
+        if self.client is None:
+            return []
+        try:
+            return self._scope().get('companies') or []
+        except (OSError, ValueError, AttributeError):
+            return []
+
+    def _company_names(self, companies=None):
+        names = {}
+        for company in self._scope_companies() if companies is None else companies:
+            short = company.get('display_name') or company.get('company_id')
+            if not isinstance(short, str) or not short.strip():
+                continue
+            for security in company.get('securities') or []:
+                ticker = security.get('ticker') if isinstance(security, dict) else None
+                for key in ticker_keys(ticker):
+                    names.setdefault(key, short)
+        return names
+
+    def _display_plan(self, data):
+        companies = self._scope_companies()
+        names = self._company_names(companies)
+        directory_names = {company.get('company_id'): company.get('display_name') or company.get('company_id')
+                           for company in companies}
+        for item in data.get('items') or []:
+            if not isinstance(item, dict) or not isinstance(item.get('company'), dict):
+                continue
+            company = item['company']
+            short = ''
+            for security in company.get('securities') or []:
+                if not isinstance(security, dict):
+                    continue
+                ticker, market = security.get('ticker'), security.get('market')
+                security['security'] = security_label(ticker, market)
+                if not short:
+                    for key in ticker_keys(ticker):
+                        if key in names:
+                            short = names[key]
+                            break
+            if not short and isinstance(company.get('directory'), str):
+                folder = PurePosixPath(company['directory']).name
+                if folder in directory_names:
+                    short = directory_names[folder]
+            if not short and isinstance(company.get('name'), str):
+                short = company['name']
+            if isinstance(short, str) and short.strip():
+                company['display_name'] = short.strip()
+        return data
 
     @staticmethod
     def _version(scope):
@@ -185,7 +236,7 @@ class Repository:
             if rel != 'records/disclosure/财报披露计划.json':
                 raise
             return {'items': [], 'updated_at': None}
-        return self.plan_contract.parse_plan(content)
+        return self._display_plan(self.plan_contract.parse_plan(content))
 
     def _file_url(self, rel):
         if not isinstance(rel, str):
@@ -209,18 +260,83 @@ class Repository:
             return None
         return value
 
-    def _announcement_item(self, item, category, run_at):
+    def _announcement_index(self):
+        names, by_company, by_ticker = {}, {}, {}
+        for company in self._scope_companies():
+            short = company.get('display_name') or company.get('company_id')
+            if not isinstance(short, str) or not short.strip():
+                continue
+            short = short.strip()
+            by_company.setdefault(short, [])
+            names.setdefault(short, short)
+            company_id = company.get('company_id')
+            if isinstance(company_id, str):
+                names.setdefault(company_id, short)
+            for security in company.get('securities') or []:
+                if not isinstance(security, dict):
+                    continue
+                ticker, market = security.get('ticker'), security.get('market')
+                if not isinstance(ticker, str) or not ticker.strip():
+                    continue
+                label = security_label(ticker, market)
+                entry = (ticker.strip(), market_code(market), label)
+                by_company.setdefault(short, []).append(entry)
+                for key in ticker_keys(ticker):
+                    by_ticker.setdefault(key, []).append(entry)
+        return names, by_company, by_ticker
+
+    @staticmethod
+    def _file_tickers(local_path, document_id):
+        candidates = []
+        def prefix(text, pattern):
+            match = re.match(pattern, text or '')
+            return match[1] if match else None
+        if local_path:
+            candidates.append(prefix(PurePosixPath(local_path).name, r'^([A-Za-z]{1,6}|\d{5,6})[-_]'))
+        if document_id:
+            candidates.append(prefix(document_id, r'^([A-Za-z]{1,6}|\d{5,6})_'))
+        return [value for value in candidates if value]
+
+    def _announcement_ticker(self, item, local_path, company, index):
+        names, by_company, by_ticker = index
+        market = item.get('market') if isinstance(item.get('market'), str) else None
+        mkt = market_code(market)
+        for candidate in self._file_tickers(local_path, item.get('document_id') if isinstance(item.get('document_id'), str) else None):
+            entries = by_ticker.get(candidate) or by_ticker.get(candidate.upper())
+            if entries:
+                for ticker, code, label in entries:
+                    if not mkt or code == mkt:
+                        return ticker, label
+                return entries[0]
+            return candidate, security_label(candidate, market)
+        entries = by_company.get(company) or []
+        if entries:
+            same = [entry for entry in entries if not mkt or entry[1] == mkt]
+            if same:
+                return same[0][0], same[0][2]
+        return None, ''
+
+    def _announcement_item(self, item, category, run_at, index):
         title = item.get('title')
         if not isinstance(title, str) or not title.strip():
             return None
         local_path = item.get('local_path') if isinstance(item.get('local_path'), str) else None
+        names, by_company, by_ticker = index
+        directory = None
+        if local_path:
+            parts = PurePosixPath(local_path).parts
+            directory = parts[1] if len(parts) > 2 and parts[0] == '1财报' else None
         company = item.get('company')
-        if not isinstance(company, str) or not company:
-            if local_path:
-                parts = PurePosixPath(local_path).parts
-                company = parts[1] if len(parts) > 2 and parts[0] == '1财报' else None
+        company = names.get(company) if isinstance(company, str) and company else None
+        if not company and directory:
+            company = names.get(directory) or directory
+        if not company and isinstance(item.get('company'), str) and item.get('company'):
+            company = item.get('company')
+        ticker, security = self._announcement_ticker(item, local_path, company, index)
         return {
             'company': company or '未标注',
+            'ticker': ticker,
+            'security': security or None,
             'title': title,
             'category': category,
             'market': item.get('market') if isinstance(item.get('market'), str) else None,
@@ -252,6 +368,7 @@ class Repository:
         rounds = {}
         latest_task = None
         latest_state = None
+        index = self._announcement_index()
         for path in entries:
             task_rel = f'{base}/{path.name}/task.json'
             state_rel = f'{base}/{path.name}/state.json'
@@ -293,7 +410,7 @@ class Repository:
                         continue
                     for item in values:
                         if isinstance(item, dict):
-                            normalized = self._announcement_item(item, category, run_at)
+                            normalized = self._announcement_item(item, category, run_at, index)
                             if normalized:
                                 round_items.append(normalized)
                 round_entry = {
@@ -348,6 +465,8 @@ class Repository:
                         'new_material_count': mark.get('new_material_count'),
                         'latest_seen': {'id': latest_seen.get('id'), 'date': latest_seen.get('date'), 'title': latest_seen.get('title')},
                     })
+                for row in coverage:
+                    row['name'] = index[0].get(row['name'], row['name'])
                 result['coverage'] = coverage
         elif latest_task is not None:
             checked, task = latest_task
@@ -360,7 +479,7 @@ class Repository:
                 result['gaps'] = [x for x in gaps if isinstance(x, str)]
         return result
 
-    def document_info(self, rel, content):
+    def document_info(self, rel, content, company_names=None):
         kind = None
         for candidate in ('news', 'reports', 'transcript'):
             info = self.settings.data[candidate]
@@ -372,7 +491,9 @@ class Repository:
                 kind = candidate
                 break
         batch = PurePosixPath(rel).parent.name if kind == 'news' else None
-        return describe(rel, content, kind, batch)
+        if company_names is None:
+            company_names = self._company_names()
+        return describe(rel, content, kind, batch, company_names)
 
     def documents(self, kind, company=None):
         if kind not in ('news', 'reports', 'transcript'):
@@ -418,13 +539,14 @@ class Repository:
         if revisions:
             candidates.update(p for p in directory.glob(revisions)
                               if is_listed(p.relative_to(directory), kind, info['include']))
+        company_names = self._company_names()
         for path in sorted(candidates, reverse=True):
             if path.suffix.lower() != '.md' or (prefixes is not None and not any(path.name.startswith(x + '-') for x in prefixes)):
                 continue
             rel = path.relative_to(self.settings.root).as_posix()
             # Opening each candidate also prevents symlinked final-output roots or files.
             with self.files.open(rel) as handle:
-                display = self.document_info(rel, handle.read(HEADER_BYTES))
+                display = self.document_info(rel, handle.read(HEADER_BYTES), company_names)
             result.append({'name': path.stem, 'path': rel, 'url': self.files.url(rel),
                            'batch': path.parent.name if kind == 'news' else None, 'display': display})
         result.sort(key=lambda item: (item['display']['sort_key'], item['display']['revision'], item['path']), reverse=True)

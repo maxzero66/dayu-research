@@ -16,6 +16,37 @@ HEADER_BYTES = 16 * 1024
 BEIJING = timezone(timedelta(hours=8))
 DATE_PATTERN = r'(\d{4})[-年](\d{1,2})[-月](\d{1,2})日?'
 QUALITATIVE = re.compile(r'^(?P<ticker>[^/]+?)-公司定性分析-(?P<date>\d{4}-\d{2}-\d{2}|\d{8})(?:[-_]v(?P<revision>\d+))?$', re.I)
+TICKER = re.compile(r'^[A-Za-z0-9][A-Za-z0-9.]*$')
+SUMMARY = re.compile(r'^(?P<ticker>[^-/]+)-(?P<period>\d{4}(?:Q[1-4]|H[12]))-业绩摘要(?:[-_]v(?P<revision>\d+))?-(?P<date>\d{4}-\d{2}-\d{2})$')
+REPORT = re.compile(r'^(?P<ticker>[^-/]+)-(?P<name>.+?)-(?P<date>\d{4}-\d{2}-\d{2})(?:[-_]v(?P<revision>\d+))?$')
+TIMELINE = re.compile(r'^(?P<ticker>[^-/]+?)-(?P<start>\d{4}(?:Q[1-4]|H[12]))-(?P<end>\d{4}(?:Q[1-4]|H[12]))-电话会说法脉络(?:-v(?P<revision>[2-9]|[1-9]\d+))?$')
+
+
+def ticker_keys(ticker):
+    """Match bare codes and zero-padded HK codes from file names and records."""
+    if not isinstance(ticker, str):
+        return set()
+    code = ticker.strip()
+    if not code:
+        return set()
+    keys = {code, code.upper()}
+    digits = code.isdigit()
+    if digits and len(code) <= 5:
+        keys.add(code.zfill(5))
+    return keys
+
+
+def company_short(ticker, names):
+    if not names or not isinstance(ticker, str):
+        return ''
+    for key in ticker_keys(ticker):
+        if key in names and names[key]:
+            return names[key]
+    return ''
+
+
+def title_parts(*parts):
+    return ' · '.join(x for x in parts if x)
 
 
 def day_label(value):
@@ -110,10 +141,10 @@ def matches_glob(path, pattern):
     return match(0, 0)
 
 
-def describe(path, content, kind=None, batch=None):
+def describe(path, content, kind=None, batch=None, company_names=None):
     source_title, intro = header(content)
     file = PurePosixPath(path)
-    result = {'kind': 'document', 'title': file.stem, 'source_title': source_title, 'subtitle': '', 'group_date': None,
+    result = {'kind': 'document', 'friendly': False, 'title': file.stem, 'source_title': source_title, 'subtitle': '', 'group_date': None,
               'group_label': '日期未标明', 'version_group': None, 'revision': 1, 'sort_key': '',
               'details': [{'label': '原文件名', 'value': file.name}, {'label': '文件路径', 'value': path}]}
     if source_title:
@@ -122,7 +153,7 @@ def describe(path, content, kind=None, batch=None):
         cutoff, seconds = timestamp(intro, r'(?:信息截止|信息截至|截至)')
         identifier_time = batch_time(batch)
         when = cutoff or identifier_time
-        result['kind'] = 'news'
+        result.update(kind='news', friendly=True)
         summary = '信息截至时间未能识别'
         if when:
             period = '早间' if 4 <= when.hour < 12 else '午后' if 12 <= when.hour < 18 else '晚间' if when.hour >= 18 else '夜间'
@@ -150,13 +181,38 @@ def describe(path, content, kind=None, batch=None):
         timeline = re.fullmatch(r'(.+-电话会说法脉络)(?:-v([2-9]|[1-9]\d+))?', file.stem)
         if timeline:
             result.update(sort_key=timeline[1], revision=int(timeline[2] or 1))
+            match = TIMELINE.fullmatch(file.stem)
+            if match and TICKER.fullmatch(match['ticker']):
+                security = security_label(match['ticker'])
+                company = company_short(match['ticker'], company_names)
+                title = title_parts(company, security, '电话会说法脉络', match['start'] + '–' + match['end'])
+                if timeline[2]:
+                    title += ' · v' + timeline[2]
+                result.update(friendly=True, title=title)
+            return result
+    if kind == 'reports':
+        match = SUMMARY.fullmatch(file.stem)
+        if match and TICKER.fullmatch(match['ticker']):
+            security = security_label(match['ticker'])
+            company = company_short(match['ticker'], company_names)
+            result.update(friendly=True, title=title_parts(company, security, '业绩摘要', match['period']))
+            return result
+        report = REPORT.fullmatch(file.stem)
+        if report and not QUALITATIVE.fullmatch(file.stem) and TICKER.fullmatch(report['ticker']):
+            security = security_label(report['ticker'])
+            company = company_short(report['ticker'], company_names)
+            label = '估值报告' if report['name'] == '估值' else report['name']
+            result.update(friendly=True, title=title_parts(company, security, label, report['date']))
+            return result
     match = QUALITATIVE.fullmatch(file.stem) if kind == 'reports' else None
     if match:
         ticker = match['ticker']
         company, suffix_count = re.subn(r'\s*(?:[｜|·]\s*)?(?:公司定性(?:分析|研究报告)|定性研究报告)\s*$', '', source_title or '')
         company = company.strip()
         company = re.sub(r'\s*[（(]\s*' + re.escape(ticker) + r'(?:\.(?:HK|SH|SZ|US|TW))?\s*[）)]\s*$', '', company, flags=re.I).strip()
-        known_company = bool(company and suffix_count)
+        registered = company_short(ticker, company_names)
+        company = registered or company
+        known_company = bool(company and (suffix_count or registered))
         filename_date = parse_date(match['date'])
         explicit_date = labelled_date(intro, r'(?:研究)?基准日')
         baseline = explicit_date or filename_date
@@ -171,8 +227,9 @@ def describe(path, content, kind=None, batch=None):
         market = market or infer_market(ticker)
         security = security_label(ticker, market)
         revision = int(match['revision'] or 1)
-        result.update(kind='qualitative', title=(company if known_company else ticker) + ' · 公司定性分析', revision=revision)
-        result['subtitle'] = ('基准日 ' + day_label(baseline) if baseline else '基准日未标明') + ' · ' + security + (f' · v{revision}' if match['revision'] else '')
+        result.update(kind='qualitative', friendly=True, revision=revision,
+                      title=title_parts(company if known_company else '', security, '公司定性分析'))
+        result['subtitle'] = ('基准日 ' + day_label(baseline) if baseline else '基准日未标明') + (f' · v{revision}' if match['revision'] else '')
         if baseline:
             result['sort_key'] = baseline.isoformat()
             result['details'].append({'label': '研究基准日', 'value': day_label(baseline) + ('（正文）' if explicit_date else '（协议文件命名约定）')})

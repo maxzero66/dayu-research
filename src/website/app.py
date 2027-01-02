@@ -356,7 +356,7 @@ def create_app(settings, auth, client, port=8765):
             display = None
             if suffix == '.md':
                 metadata = repository.document_info(path, raw)
-                if metadata['kind'] in ('news', 'qualitative'):
+                if metadata.get('friendly'):
                     display = metadata
                 html, headings = render_markdown(content, path, repository.files, replace_title=bool(display and display['source_title'] is not None), company_toc=bool(display and display['kind'] == 'news'))
             else:
